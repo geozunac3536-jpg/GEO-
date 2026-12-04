@@ -184,7 +184,7 @@ export const GitHubAutoUpdater: React.FC = () => {
       });
     }
 
-    const repo = (import.meta.env.VITE_GITHUB_REPO || '').trim();
+    const repo = (import.meta.env.VITE_GITHUB_REPO || 'geozunac3536-jpg/GEO-').trim();
     const localCommit = (import.meta.env.VITE_APP_COMMIT || '').trim();
     const localVersion = (import.meta.env.VITE_APP_VERSION || '').trim();
 

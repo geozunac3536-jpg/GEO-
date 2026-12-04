@@ -35,9 +35,7 @@ jobs:
         run: npm install
 
       - name: Install Capacitor Android
-        run: |
-          npm install --no-save @capacitor/core @capacitor/android
-          npm install --no-save -D @capacitor/cli
+        run: npm install --no-save @capacitor/core @capacitor/android @capacitor/cli
 
       - name: Build web bundle with GitHub version metadata
         env:
@@ -48,6 +46,9 @@ jobs:
 
       - name: Add Android platform
         run: |
+          if [ ! -f capacitor.config.json ]; then
+            npx cap init GeoSigma com.omnikernel.geosigma --web-dir=dist
+          fi
           rm -rf android
           npx cap add android
 
@@ -57,8 +58,10 @@ jobs:
           if ! grep -q "ACCESS_FINE_LOCATION" "$MANIFEST"; then
             sed -i 's#</manifest>#  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n</manifest>#' "$MANIFEST"
           fi
-          sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" android/app/build.gradle
-          sed -i "s/versionName \"[^\"]*\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          if [ -f android/app/build.gradle ]; then
+            sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" android/app/build.gradle
+            sed -i "s/versionName \"[^\"]*\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          fi
 
       - name: Assemble Debug APK
         run: cd android && ./gradlew assembleDebug
