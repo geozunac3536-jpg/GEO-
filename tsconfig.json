@@ -27,6 +27,7 @@
   "exclude": [
     "node_modules",
     "dist",
-    "android"
+    "android",
+    "public"
   ]
 }
