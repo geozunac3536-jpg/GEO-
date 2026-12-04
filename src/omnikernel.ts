@@ -70,6 +70,12 @@ export interface GextMetrics {
   Kp: number | null;
   Dst: number | null;
   P_sw: number | null;
+  solar_wind_speed?: number | null;
+  proton_density?: number | null;
+  bz_gsm?: number | null;
+  bt?: number | null;
+  kp_scale?: string;
+  updated_utc?: string;
   G_ext: number;
   fuente: string;
 }
@@ -400,50 +406,118 @@ export async function fetchGext(): Promise<GextMetrics> {
     Kp: null,
     Dst: null,
     P_sw: null,
+    solar_wind_speed: null,
+    proton_density: null,
+    bz_gsm: null,
+    bt: null,
+    kp_scale: "G0 (Calma)",
+    updated_utc: new Date().toISOString(),
     G_ext: 0.15,
     fuente: "fallback",
   };
 
-  const [kpData, dstData, swData] = await Promise.all([
+  const [kpData, dstData, swData, magData] = await Promise.all([
     fetchJsonWithTimeout("https://services.swpc.noaa.gov/json/planetary_k_index_1m.json", 7000),
-    fetchJsonWithTimeout("https://services.swpc.noaa.gov/json/geospace/geospace_dst_1-hour.json", 7000),
+    fetchJsonWithTimeout("https://services.swpc.noaa.gov/json/geospace/geospace_dst_1_hour.json", 7000),
     fetchJsonWithTimeout("https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json", 7000),
+    fetchJsonWithTimeout("https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json", 7000),
   ]);
 
+  let latestTag: string | null = null;
+
   if (Array.isArray(kpData) && kpData.length > 0) {
-    const vals = kpData
-      .slice(-3)
-      .map((x: any) => safeNullableNumber(x?.kp_index))
-      .filter((v): v is number => v !== null);
-    if (vals.length > 0) {
+    const sortedKp = kpData
+      .filter((x: any) => safeNullableNumber(x?.estimated_kp ?? x?.kp_index) !== null)
+      .slice()
+      .sort((a: any, b: any) => Date.parse(b?.time_tag || "") - Date.parse(a?.time_tag || ""));
+    const latest = sortedKp.slice(0, 3);
+    if (latest.length > 0) {
+      const vals = latest.map((x: any) => Number(x.estimated_kp ?? x.kp_index));
       const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
       res.Kp = Number(mean.toFixed(2));
+      if (latest[0]?.time_tag) latestTag = String(latest[0].time_tag);
+      if (res.Kp >= 9) res.kp_scale = "G5 (Extrema)";
+      else if (res.Kp >= 8) res.kp_scale = "G4 (Severa)";
+      else if (res.Kp >= 7) res.kp_scale = "G3 (Fuerte)";
+      else if (res.Kp >= 6) res.kp_scale = "G2 (Moderada)";
+      else if (res.Kp >= 5) res.kp_scale = "G1 (Menor)";
+      else if (res.Kp >= 4) res.kp_scale = "G0 (Inestable)";
+      else res.kp_scale = "G0 (Calma)";
     }
   }
 
   if (Array.isArray(dstData) && dstData.length > 0) {
-    const vals = dstData
-      .slice(-3)
-      .map((x: any) => safeNullableNumber(x?.dst))
-      .filter((v): v is number => v !== null);
-    if (vals.length > 0) {
+    const sortedDst = dstData
+      .filter((x: any) => safeNullableNumber(x?.dst) !== null)
+      .slice()
+      .sort((a: any, b: any) => Date.parse(b?.time_tag || "") - Date.parse(a?.time_tag || ""));
+    const latest = sortedDst.slice(0, 3);
+    if (latest.length > 0) {
+      const vals = latest.map((x: any) => Number(x.dst));
       const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
       res.Dst = Number(mean.toFixed(2));
+      if (!latestTag && latest[0]?.time_tag) latestTag = String(latest[0].time_tag);
     }
   }
 
   if (Array.isArray(swData) && swData.length > 0) {
-    const ps: number[] = [];
-    swData.slice(-5).forEach((x: any) => {
-      const pd = safeNullableNumber(x?.proton_density);
-      const pv = safeNullableNumber(x?.proton_speed);
-      if (pd !== null && pv !== null) {
+    const validSw = swData
+      .filter(
+        (x: any) =>
+          safeNullableNumber(x?.proton_density) !== null &&
+          safeNullableNumber(x?.proton_speed) !== null
+      )
+      .slice()
+      .sort((a: any, b: any) => {
+        const activeDiff = Number(Boolean(b?.active)) - Number(Boolean(a?.active));
+        if (activeDiff !== 0) return activeDiff;
+        return Date.parse(b?.time_tag || "") - Date.parse(a?.time_tag || "");
+      });
+    const latest = validSw.slice(0, 5);
+    if (latest.length > 0) {
+      const ps: number[] = [];
+      const speeds: number[] = [];
+      const densities: number[] = [];
+      latest.forEach((x: any) => {
+        const pd = Number(x.proton_density);
+        const pv = Number(x.proton_speed);
+        densities.push(pd);
+        speeds.push(pv);
         ps.push(pd * pv * pv * 1.67e-6);
+      });
+      res.P_sw = Number((ps.reduce((a, b) => a + b, 0) / ps.length).toFixed(3));
+      res.solar_wind_speed = Number((speeds.reduce((a, b) => a + b, 0) / speeds.length).toFixed(1));
+      res.proton_density = Number((densities.reduce((a, b) => a + b, 0) / densities.length).toFixed(2));
+      if (!latestTag && latest[0]?.time_tag) latestTag = String(latest[0].time_tag);
+    }
+  }
+
+  if (Array.isArray(magData) && magData.length > 0) {
+    const validMag = magData
+      .filter((x: any) => safeNullableNumber(x?.bt) !== null || safeNullableNumber(x?.bz_gsm) !== null)
+      .slice()
+      .sort((a: any, b: any) => {
+        const activeDiff = Number(Boolean(b?.active)) - Number(Boolean(a?.active));
+        if (activeDiff !== 0) return activeDiff;
+        return Date.parse(b?.time_tag || "") - Date.parse(a?.time_tag || "");
+      });
+    const latest = validMag.slice(0, 3);
+    if (latest.length > 0) {
+      const bzVals = latest.map((x: any) => safeNullableNumber(x?.bz_gsm)).filter((v): v is number => v !== null);
+      const btVals = latest.map((x: any) => safeNullableNumber(x?.bt)).filter((v): v is number => v !== null);
+      if (bzVals.length > 0) {
+        res.bz_gsm = Number((bzVals.reduce((a, b) => a + b, 0) / bzVals.length).toFixed(2));
       }
-    });
-    if (ps.length > 0) {
-      const mean = ps.reduce((a, b) => a + b, 0) / ps.length;
-      res.P_sw = Number(mean.toFixed(3));
+      if (btVals.length > 0) {
+        res.bt = Number((btVals.reduce((a, b) => a + b, 0) / btVals.length).toFixed(2));
+      }
+    }
+  }
+
+  if (latestTag) {
+    const parsed = Date.parse(latestTag.endsWith("Z") ? latestTag : `${latestTag}Z`);
+    if (!Number.isNaN(parsed)) {
+      res.updated_utc = new Date(parsed).toISOString();
     }
   }
 
@@ -1492,112 +1566,9 @@ export async function fetchOmniKernelLive(options?: { force30d?: boolean }): Pro
       : new Date(nowMs + USGS_30D_RENEWAL_MS).toISOString(),
   };
 
-  // Detectar matches entre cálculos prospectivos de base 30d (>24h) y eventos en vivo (<24h)
-  const dayWindowCutoffMs = nowMs - 86400000;
-  const priorByQuad = new Map<
-    string,
-    { qlat: number; qlng: number; mags: number[]; deps: number[]; latestMs: number; hist: EventoHistorico[] }
-  >();
-  all30dFeatures.forEach((f: any) => {
-    const t = safeNumber(f?.properties?.time, 0);
-    const mag = safeNullableNumber(f?.properties?.mag);
-    const coords = f?.geometry?.coordinates;
-    if (!t || t >= dayWindowCutoffMs || mag === null || !Array.isArray(coords) || coords.length < 2) return;
-    const lat = Number(coords[1]);
-    const lon = Number(coords[0]);
-    const depth = Math.max(0, safeNumber(coords[2], 10));
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
-    const qlat = Math.round(lat / 5) * 5;
-    const qlng = Math.round(lon / 5) * 5;
-    const qKey = `${qlat},${qlng}`;
-    let bucket = priorByQuad.get(qKey);
-    if (!bucket) {
-      bucket = { qlat, qlng, mags: [], deps: [], latestMs: t, hist: [] };
-      priorByQuad.set(qKey, bucket);
-    }
-    if (t > bucket.latestMs) bucket.latestMs = t;
-    bucket.mags.push(mag);
-    bucket.deps.push(depth);
-    bucket.hist.push({
-      id: f.id,
-      timestamp: new Date(t).toISOString(),
-      magnitud: mag,
-      profundidad: depth,
-      titulo: f?.properties?.title,
-    });
-  });
-
+  // Los matches se calculan únicamente en sentido directo (forward) contra la cola de preregistros
+  // de la lista prospectiva conforme llegan actualizaciones nuevas de USGS en la lista izquierda.
   const prospectiveMatches: ProspectiveLiveMatch[] = [];
-  priorByQuad.forEach((bucket, qKey) => {
-    const nEv = bucket.mags.length;
-    const magMax = Math.max(...bucket.mags);
-    const avgDepth = bucket.deps.reduce((a, b) => a + b, 0) / nEv;
-    const shallowBonus = avgDepth < 15 && magMax >= 4.5 ? 1.2 : avgDepth < 35 ? 0.5 : 0;
-    const swarmBonus = Math.min(1.5, Math.log10(nEv + 1) * 0.9);
-    const score = Number(Math.min(10, Math.max(1, magMax * 1.15 + shallowBonus + swarmBonus)).toFixed(1));
-
-    const priorProj = computeProspectiveProjection(
-      {
-        score_tcds: score,
-        mag_max: magMax,
-        profundidad_media_km: avgDepth,
-        n_eventos: nEv,
-        latest_timestamp_utc: new Date(bucket.latestMs).toISOString(),
-        historial: bucket.hist.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)),
-        globalB: hmag.b_value,
-      },
-      nowMs
-    );
-
-    const priorMagLow = Math.max(2.5, magMax - 0.5);
-    let bestLive: { id: string; place: string; mag: number; t: number; distKm: number } | null = null;
-
-    dayFeats.forEach((lf: any) => {
-      const lTime = safeNumber(lf?.properties?.time, 0);
-      const lMag = safeNullableNumber(lf?.properties?.mag);
-      const lCoords = lf?.geometry?.coordinates;
-      if (!lTime || lTime <= bucket.latestMs || lMag === null || !Array.isArray(lCoords) || lCoords.length < 2) return;
-      const lLat = Number(lCoords[1]);
-      const lLon = Number(lCoords[0]);
-      if (!Number.isFinite(lLat) || !Number.isFinite(lLon)) return;
-
-      const lQKey = `${Math.round(lLat / 5) * 5},${Math.round(lLon / 5) * 5}`;
-      const distKm = Math.round(haversineKm(lLat, lLon, bucket.qlat, bucket.qlng));
-      if (lQKey !== qKey && distKm > 320) return;
-      if (lMag < priorMagLow) return;
-
-      const probMs = Date.parse(priorProj.probableIso);
-      const windowEndMs = probMs + (priorProj.uncertaintyHours + 24) * 3600000;
-      if (lTime > windowEndMs) return;
-
-      if (!bestLive || lMag > bestLive.mag) {
-        bestLive = {
-          id: String(lf.id || `live_${lTime}`),
-          place: extractRegionName(lf?.properties?.place),
-          mag: Number(lMag.toFixed(1)),
-          t: lTime,
-          distKm,
-        };
-      }
-    });
-
-    if (bestLive) {
-      const bLive = bestLive as { id: string; place: string; mag: number; t: number; distKm: number };
-      const quadLabel = `${Math.abs(bucket.qlat)}°${bucket.qlat >= 0 ? "N" : "S"}, ${Math.abs(bucket.qlng)}°${bucket.qlng >= 0 ? "E" : "W"}`;
-      prospectiveMatches.push({
-        quadrantKey: qKey,
-        quadrantLabel: quadLabel,
-        priorAnchorIso: priorProj.anchorIso,
-        priorFechaProbable: priorProj.fechaProbable,
-        priorMagProyectada: priorProj.magProyectada,
-        liveEventId: bLive.id,
-        liveRegion: bLive.place,
-        liveMag: bLive.mag,
-        liveTimestampIso: new Date(bLive.t).toISOString(),
-        distKm: bLive.distKm,
-      });
-    }
-  });
 
   return {
     estado_global: estadoGlobal,

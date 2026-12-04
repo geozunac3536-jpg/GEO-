@@ -84,8 +84,8 @@
       "ingesta_intradiaria_cada_30m": [
         "GeoJSON 24h ligero: https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson"
       ],
-      "clima_espacial_noaa": "NOAA SWPC (índices Kp, Dst y presión dinámica del viento solar P_sw para G_ext)",
-      "efemerides_astronomicas": "Cálculo astronómico local (A_vec, fase_deg, condición syzygy)"
+      "clima_espacial_noaa": "NOAA SWPC en vivo (Kp 1m, Geospace Dst 1h, Viento Solar RTSW P_sw/velocidad/protones e IMF Bz/Bt para G_ext y escala G0-G5)",
+      "efemerides_astronomicas": "Cálculo astronómico local (A_vec, fase_deg, condición syzygy, distancia lunar sd y factor solar ss)"
     },
     "modo_firebase": {
       "endpoint": "https://geozigma-964d1-default-rtdb.firebaseio.com/omnikernel_status.json",
@@ -148,8 +148,9 @@
       "salida": ["fechaProbable", "rangoFechas", "horizonLabel", "magProyectada", "vftLocal", "bLocal"]
     },
     "emparejamiento_en_vivo": {
-      "regla_lista_en_vivo": "Nunca se eliminan ni ocultan registros de la lista en vivo (Histórico Real · USGS); los eventos que cumplen una proyección previa muestran el distintivo '✓ Match Prospectivo'.",
-      "regla_lista_prospectiva": "Los cálculos prospectivos emparejados muestran el distintivo '✓ MATCH EN VIVO', tachan (line-through) la fecha probable y magnitud proyectada cumplidas, y muestran el evento real confirmado."
+      "regla_sentido_directo": "Sin retroactividad: cada cálculo nace en la cola derecha como preregistro (preregistroMs -> minutoCeroMs) y solo hace match cuando posteriormente entra en la lista izquierda USGS un evento en esa zona/cuadrante dentro de la ventana temporal [preregistroMs, windowEndMs].",
+      "regla_lista_en_vivo": "Nunca se eliminan ni ocultan registros de la lista en vivo (Histórico Real · USGS); los eventos que cumplen un preregistro previo muestran el distintivo '✓ Match Prospectivo'.",
+      "regla_lista_prospectiva": "Los preregistros emparejados muestran el distintivo '✓ MATCH EN VIVO', tachan (line-through) el minuto cero y magnitud proyectada cumplidos, e indican el tiempo transcurrido desde el preregistro y respecto al minuto cero."
     }
   },
   "visualizacion_globo_3d": {
@@ -181,9 +182,9 @@
   "interfaz_y_controles": {
     "menus_plegables_ocultos_por_defecto": [
       "Radar de Zonas",
-      "Métricas OmniKernel (TCDS, E-Veto, Serie 7d, Zona Focal, Forense & SOS)",
+      "Métricas OmniKernel (TCDS + Gauge VFT, Clima Espacial NOAA + A_vec, E-Veto, Serie 7D, Zonas TCDS Top 12, Zona Focal, Forense & SOS)",
       "Filtros Avanzados",
-      "Registro Prospectivo (Umbral ≥ 6.0 / Crítico, Todos, Bitácora Δ)",
+      "Registro Prospectivo (Cola Prereg. hacia Minuto Cero, Todas, Bitácora Δ)",
       "Tabla de Datos"
     ],
     "controles_globo": [

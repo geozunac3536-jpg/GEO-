@@ -58,7 +58,8 @@ import {
   Serie7dPoint,
   computeProspectiveProjection,
   fetchOmniKernelLive,
-  fetchOmniKernelFirebase
+  fetchOmniKernelFirebase,
+  haversineKm
 } from './omnikernel';
 
 // --- Componentes de Apoyo ---
@@ -261,6 +262,93 @@ const Serie7dChart = ({ serie }: { serie: Serie7dPoint[] }) => {
   );
 };
 
+// --- Velocímetro SVG: Gauge Semicircular VFT (réplica de fig_gauge en app.py) ---
+const VftGauge = ({ vft, psi }: { vft: number; psi: number }) => {
+  const clamped = Math.min(1, Math.max(0, vft));
+  const nivel =
+    clamped >= OMNIKERNEL_CONFIG.VFT_ALERTA
+      ? 'CRÍTICO'
+      : clamped >= OMNIKERNEL_CONFIG.VFT_WATCH
+      ? 'WATCH'
+      : 'OPERACIONAL';
+  const col =
+    nivel === 'CRÍTICO' ? '#ef4444' : nivel === 'WATCH' ? '#f59e0b' : '#10b981';
+
+  const cx = 110;
+  const cy = 96;
+  const r = 72;
+  const polar = (tNorm: number, rad = r) => {
+    const ang = Math.PI * (1 - tNorm); // 0 -> PI (left), 1 -> 0 (right)
+    return {
+      x: cx + rad * Math.cos(ang),
+      y: cy - rad * Math.sin(ang)
+    };
+  };
+  const arcPath = (t0: number, t1: number, rad = r) => {
+    const p0 = polar(t0, rad);
+    const p1 = polar(t1, rad);
+    const large = t1 - t0 > 0.5 ? 1 : 0;
+    return `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} A ${rad} ${rad} 0 ${large} 1 ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
+  };
+  const threshIn = polar(OMNIKERNEL_CONFIG.VFT_ALERTA, r - 9);
+  const threshOut = polar(OMNIKERNEL_CONFIG.VFT_ALERTA, r + 9);
+  const needleTip = polar(clamped, r - 6);
+
+  return (
+    <div className="bg-[var(--panel-muted)] border border-[var(--border)] rounded-lg p-3 flex flex-col items-center">
+      <div className="text-[11px] font-semibold text-[var(--text-main)] mb-1">
+        VFT — Fragilidad Tectónica
+      </div>
+      <svg viewBox="0 0 220 116" className="w-full max-w-[230px] h-[112px] overflow-visible">
+        <path d={arcPath(0, 0.45)} fill="none" stroke="rgba(56,189,248,0.22)" strokeWidth="14" />
+        <path d={arcPath(0.45, 0.70)} fill="none" stroke="rgba(245,158,11,0.24)" strokeWidth="14" />
+        <path d={arcPath(0.70, 1.0)} fill="none" stroke="rgba(239,68,68,0.26)" strokeWidth="14" />
+        {clamped > 0.005 && (
+          <path d={arcPath(0, clamped)} fill="none" stroke={col} strokeWidth="7" strokeLinecap="round" />
+        )}
+        <line
+          x1={threshIn.x}
+          y1={threshIn.y}
+          x2={threshOut.x}
+          y2={threshOut.y}
+          stroke="#ef4444"
+          strokeWidth="2.2"
+        />
+        <line
+          x1={cx}
+          y1={cy}
+          x2={needleTip.x}
+          y2={needleTip.y}
+          stroke={col}
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+        <circle cx={cx} cy={cy} r="3.5" fill={col} />
+        <text
+          x={cx}
+          y={cy - 18}
+          textAnchor="middle"
+          className="font-mono font-bold text-[18px]"
+          fill={col}
+        >
+          {clamped.toFixed(4)}
+        </text>
+        <text
+          x={cx}
+          y={cy + 14}
+          textAnchor="middle"
+          className="font-mono text-[9.5px]"
+          fill="#0284c7"
+        >
+          {`Ψ = ${psi.toFixed(4)} | ${nivel}`}
+        </text>
+        <text x={24} y={cy + 12} className="fill-[var(--text-dim)] font-mono text-[8px]">0.0</text>
+        <text x={186} y={cy + 12} className="fill-[var(--text-dim)] font-mono text-[8px]">1.0</text>
+      </svg>
+    </div>
+  );
+};
+
 // --- Aplicación Principal ---
 
 export default function App() {
@@ -284,7 +372,9 @@ export default function App() {
   const [isRadarOpen, setIsRadarOpen] = useState(false);
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
   const [isMetricsOpen, setIsMetricsOpen] = useState(false);
-  const [metricsTab, setMetricsTab] = useState<'tcds' | 'eveto' | 'serie7d' | 'focal' | 'forensic'>('tcds');
+  const [metricsTab, setMetricsTab] = useState<
+    'tcds' | 'space' | 'eveto' | 'serie7d' | 'zones' | 'focal' | 'forensic'
+  >('tcds');
   const [isTableOpen, setIsTableOpen] = useState(false);
   const [isProspectiveOpen, setIsProspectiveOpen] = useState(false);
   const [prospectiveTab, setProspectiveTab] = useState<'critical' | 'all' | 'log'>('critical');
@@ -405,133 +495,283 @@ export default function App() {
     });
   };
 
-  // Emparejamiento entre cálculos prospectivos previos y sismos en vivo (<24h),
-  // persistiendo watchlist entre ciclos de 30m sin ocultar jamás eventos de la lista en vivo.
-  const [watchlistMatches, setWatchlistMatches] = useState<ProspectiveLiveMatch[]>([]);
+  // --- Cola Forward de Preregistros Prospectivos (Preregistro -> Minuto Cero -> Match en Lista USGS) ---
+  interface ProspectivePreregMatch {
+    liveEventId: string;
+    liveRegion: string;
+    liveMag: number;
+    liveTimestampMs: number;
+    liveTimestampIso: string;
+    distKm: number;
+    deltaFromPreregMin: number;
+    deltaToZeroMin: number;
+    matchedAtIso: string;
+  }
+  interface ProspectivePreregEntry {
+    id: string;
+    quadrantKey: string;
+    quadrantLabel: string;
+    lat: number;
+    lng: number;
+    regionName: string;
+    tier: 1 | 2 | 3 | 4;
+    riskLevel: string;
+    preregistroMs: number;
+    preregistroIso: string;
+    anchorMs: number;
+    anchorIso: string;
+    minutoCeroMs: number;
+    minutoCeroIso: string;
+    windowEndMs: number;
+    fechaProbable: string;
+    rangoFechas: string;
+    horizonLabel: string;
+    magProyectada: string;
+    magMinMatch: number;
+    scoreTcds: number;
+    psiLocal: number;
+    bLocal: number;
+    vftLocal: number;
+    energyJoules: number;
+    ratePerHour: number;
+    formulaResumen: string;
+    gExtAtPrereg: number;
+    aVecAtPrereg: number;
+    match?: ProspectivePreregMatch;
+  }
+
+  const PREREG_STORAGE_KEY = 'geosigma_prospective_prereg_v1';
+  const [preregQueue, setPreregQueue] = useState<ProspectivePreregEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(PREREG_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+    return [];
+  });
+
+  const [clockTickMs, setClockTickMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTickMs(Date.now()), 60000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const formatCountdownToZero = (targetMs: number, nowRefMs: number): string => {
+    const diffMin = Math.round((targetMs - nowRefMs) / 60000);
+    if (diffMin > 0) {
+      const days = Math.floor(diffMin / 1440);
+      const hrs = Math.floor((diffMin % 1440) / 60);
+      const mins = diffMin % 60;
+      if (days > 0) return `T- ${days}d ${hrs}h para minuto cero`;
+      return `T- ${hrs}h ${mins}m para minuto cero`;
+    }
+    const elapsedMin = Math.abs(diffMin);
+    const hrs = Math.floor(elapsedMin / 60);
+    const mins = elapsedMin % 60;
+    return hrs > 0 ? `Minuto cero (+${hrs}h ${mins}m)` : `Minuto cero (+${mins}m)`;
+  };
 
   useEffect(() => {
     if (!data) return;
-    const WATCHLIST_KEY = 'geosigma_prospective_watchlist_v1';
-    const MATCHES_KEY = 'geosigma_prospective_matches_v1';
-    interface WatchedForecast {
-      quadrantKey: string;
-      quadrantLabel: string;
-      anchorMs: number;
-      anchorIso: string;
-      fechaProbable: string;
-      magProyectada: string;
-      magLow: number;
-      maxMs: number;
-    }
-
-    let watchlist: Record<string, WatchedForecast> = {};
-    let savedMatches: Record<string, ProspectiveLiveMatch> = {};
+    let queue: ProspectivePreregEntry[] = [];
     try {
-      const rawW = localStorage.getItem(WATCHLIST_KEY);
-      if (rawW) watchlist = JSON.parse(rawW);
-      const rawM = localStorage.getItem(MATCHES_KEY);
-      if (rawM) savedMatches = JSON.parse(rawM);
+      const raw = localStorage.getItem(PREREG_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) queue = parsed;
+      }
     } catch {
-      watchlist = {};
-      savedMatches = {};
+      queue = [...preregQueue];
     }
 
     const nowMs = Date.now();
-    // Incorporar matches detectados por OmniKernel entre la base 30d y all_day (24h)
-    (data.omnikernel?.prospective_matches || []).forEach((m) => {
-      savedMatches[m.quadrantKey] = m;
-    });
+    const isUsgsLiveUpdate = data.omnikernel?.source_mode === 'live';
 
-    // Verificar si algún evento activo (<24h) hace match con proyecciones previas guardadas en watchlist
-    data.mapa_global.forEach((zone) => {
-      if (zone.lat === undefined || zone.lng === undefined) return;
-      const latestIso = zone.latest_timestamp_utc || zone.historial?.[0]?.timestamp;
-      if (!latestIso) return;
-      const latestMs = Date.parse(latestIso);
-      if (Number.isNaN(latestMs) || (nowMs - latestMs) / 3600000 > 24) return;
+    if (isUsgsLiveUpdate) {
+      // Construir pool de eventos reales actuales en la cola izquierda (USGS)
+      const liveEvents: Array<{
+        id: string;
+        region: string;
+        lat: number;
+        lng: number;
+        qKey: string;
+        mag: number;
+        tMs: number;
+        tIso: string;
+      }> = [];
 
-      const qlat = Math.round(zone.lat / 5) * 5;
-      const qlng = Math.round(zone.lng / 5) * 5;
-      const qKey = `${qlat},${qlng}`;
-      const watched = watchlist[qKey];
-      if (
-        watched &&
-        latestMs > watched.anchorMs + 15 * 60000 &&
-        latestMs <= watched.maxMs &&
-        zone.mag_max >= watched.magLow
-      ) {
-        savedMatches[qKey] = {
-          quadrantKey: qKey,
-          quadrantLabel: watched.quadrantLabel,
-          priorAnchorIso: watched.anchorIso,
-          priorFechaProbable: watched.fechaProbable,
-          priorMagProyectada: watched.magProyectada,
-          liveEventId: zone.historial?.[0]?.id || `${qKey}_${latestMs}`,
-          liveRegion: zone.nombre,
-          liveMag: zone.mag_max,
-          liveTimestampIso: latestIso,
-          distKm: 0
+      data.mapa_global.forEach((zone) => {
+        if (zone.lat === undefined || zone.lng === undefined) return;
+        const qlat = Math.round(zone.lat / 5) * 5;
+        const qlng = Math.round(zone.lng / 5) * 5;
+        const qKey = `${qlat},${qlng}`;
+        if (zone.historial && zone.historial.length > 0) {
+          zone.historial.forEach((ev, idx) => {
+            const tMs = Date.parse(ev.timestamp);
+            if (Number.isNaN(tMs)) return;
+            liveEvents.push({
+              id: ev.id || `${zone.nombre}_${tMs}_${idx}`,
+              region: zone.nombre,
+              lat: zone.lat!,
+              lng: zone.lng!,
+              qKey,
+              mag: Number(ev.magnitud ?? zone.mag_max),
+              tMs,
+              tIso: ev.timestamp
+            });
+          });
+        } else {
+          const latestIso = zone.latest_timestamp_utc;
+          if (!latestIso) return;
+          const tMs = Date.parse(latestIso);
+          if (Number.isNaN(tMs)) return;
+          liveEvents.push({
+            id: `${zone.nombre}_${tMs}`,
+            region: zone.nombre,
+            lat: zone.lat,
+            lng: zone.lng,
+            qKey,
+            mag: zone.mag_max,
+            tMs,
+            tIso: latestIso
+          });
+        }
+      });
+
+      // Paso 1 (Directo / Forward): solo hay MATCH si ya existía preregistro previo en la lista derecha
+      // y posteriormente llega en la lista izquierda USGS un evento en esa zona dentro de [preregistroMs, windowEndMs].
+      queue = queue.map((entry) => {
+        if (entry.match || nowMs > entry.windowEndMs) return entry;
+
+        let bestEv: (typeof liveEvents)[number] | null = null;
+        let bestDist = 0;
+
+        liveEvents.forEach((ev) => {
+          if (ev.tMs <= entry.preregistroMs || ev.tMs <= entry.anchorMs) return;
+          if (ev.tMs > entry.windowEndMs) return;
+          if (ev.mag < entry.magMinMatch) return;
+          const distKm = Math.round(haversineKm(ev.lat, ev.lng, entry.lat, entry.lng));
+          if (ev.qKey !== entry.quadrantKey && distKm > 320) return;
+
+          if (!bestEv || ev.mag > bestEv.mag || (ev.mag === bestEv.mag && ev.tMs > bestEv.tMs)) {
+            bestEv = ev;
+            bestDist = distKm;
+          }
+        });
+
+        if (!bestEv) return entry;
+        const matchedEv = bestEv as (typeof liveEvents)[number];
+        return {
+          ...entry,
+          match: {
+            liveEventId: matchedEv.id,
+            liveRegion: matchedEv.region,
+            liveMag: Number(matchedEv.mag.toFixed(1)),
+            liveTimestampMs: matchedEv.tMs,
+            liveTimestampIso: matchedEv.tIso,
+            distKm: bestDist,
+            deltaFromPreregMin: Math.max(1, Math.round((matchedEv.tMs - entry.preregistroMs) / 60000)),
+            deltaToZeroMin: Math.round((matchedEv.tMs - entry.minutoCeroMs) / 60000),
+            matchedAtIso: new Date(nowMs).toISOString()
+          }
         };
-      }
-    });
+      });
 
-    // Purgar matches caducados (>48h desde el evento en vivo)
-    Object.keys(savedMatches).forEach((k) => {
-      const liveMs = Date.parse(savedMatches[k].liveTimestampIso);
-      if (Number.isNaN(liveMs) || nowMs - liveMs > 48 * 3600000) {
-        delete savedMatches[k];
-      }
-    });
+      // Paso 2: Preregistrar nuevos cálculos prospectivos nacidos de las actualizaciones USGS actuales
+      // (sin sobrescribir preregistros activos en espera para conservar su fecha de preregistro y minuto cero).
+      data.mapa_global.forEach((zone) => {
+        if (zone.lat === undefined || zone.lng === undefined) return;
+        const info = evaluateProspectiveRisk(zone);
+        if (!info.isThresholdMet) return;
 
-    // Registrar nuevas proyecciones activas en watchlist (si no existen o vencieron)
-    data.mapa_global.forEach((zone) => {
-      if (zone.lat === undefined || zone.lng === undefined) return;
-      const qlat = Math.round(zone.lat / 5) * 5;
-      const qlng = Math.round(zone.lng / 5) * 5;
-      const qKey = `${qlat},${qlng}`;
-      const info = evaluateProspectiveRisk(zone);
-      if (!info.isThresholdMet) return;
-      const anchorMs = Date.parse(info.anchorIso);
-      const probMs = Date.parse(info.probableIso);
-      if (Number.isNaN(anchorMs) || Number.isNaN(probMs)) return;
+        const qlat = Math.round(zone.lat / 5) * 5;
+        const qlng = Math.round(zone.lng / 5) * 5;
+        const qKey = `${qlat},${qlng}`;
+        const anchorMs = Date.parse(info.anchorIso);
+        const minutoCeroMs = Date.parse(info.probableIso);
+        if (Number.isNaN(anchorMs) || Number.isNaN(minutoCeroMs)) return;
 
-      const existing = watchlist[qKey];
-      if (!existing || nowMs > existing.maxMs) {
-        watchlist[qKey] = {
+        const hasActiveOrSameAnchor = queue.some(
+          (e) =>
+            e.quadrantKey === qKey &&
+            ((!e.match && e.windowEndMs >= nowMs) || e.anchorMs === anchorMs)
+        );
+        if (hasActiveOrSameAnchor) return;
+
+        queue.unshift({
+          id: `${qKey}__${anchorMs}`,
           quadrantKey: qKey,
           quadrantLabel: `${Math.abs(qlat)}°${qlat >= 0 ? 'N' : 'S'}, ${Math.abs(qlng)}°${qlng >= 0 ? 'E' : 'W'}`,
+          lat: qlat,
+          lng: qlng,
+          regionName: zone.nombre,
+          tier: info.tier,
+          riskLevel: info.riskLevel,
+          preregistroMs: nowMs,
+          preregistroIso: new Date(nowMs).toISOString(),
           anchorMs,
           anchorIso: info.anchorIso,
+          minutoCeroMs,
+          minutoCeroIso: info.probableIso,
+          windowEndMs: minutoCeroMs + (info.uncertaintyHours + 24) * 3600000,
           fechaProbable: info.fechaProbable,
+          rangoFechas: info.rangoFechas,
+          horizonLabel: info.horizonLabel,
           magProyectada: info.magProyectada,
-          magLow: Math.max(2.5, zone.mag_max - 0.5),
-          maxMs: probMs + (info.uncertaintyHours + 24) * 3600000
-        };
-      }
-    });
-
-    try {
-      localStorage.setItem(WATCHLIST_KEY, JSON.stringify(watchlist));
-      localStorage.setItem(MATCHES_KEY, JSON.stringify(savedMatches));
-    } catch {
-      // Ignorar si el navegador restringe localStorage
+          magMinMatch: Math.max(2.5, Number((zone.mag_max - 0.5).toFixed(1))),
+          scoreTcds: zone.score_tcds,
+          psiLocal: info.psiLocal,
+          bLocal: info.bLocal,
+          vftLocal: info.vftLocal,
+          energyJoules: info.energyJoules,
+          ratePerHour: info.ratePerHour,
+          formulaResumen: info.formulaResumen,
+          gExtAtPrereg: data.omnikernel?.gext?.G_ext ?? 0.15,
+          aVecAtPrereg: data.omnikernel?.avec?.A_vec ?? 0
+        });
+      });
     }
 
-    setWatchlistMatches(Object.values(savedMatches));
+    // Conservar matches confirmados 7 días y preregistros vencidos sin match hasta 48h
+    queue = queue
+      .filter((e) => {
+        if (e.match) return nowMs - e.match.liveTimestampMs <= 7 * 86400000;
+        return nowMs - e.windowEndMs <= 48 * 3600000;
+      })
+      .slice(0, 120);
+
+    try {
+      localStorage.setItem(PREREG_STORAGE_KEY, JSON.stringify(queue));
+    } catch {
+      // Ignorar si localStorage está restringido
+    }
+
+    setPreregQueue(queue);
   }, [data]);
 
   const matchedQuadrantMap = useMemo<Map<string, ProspectiveLiveMatch>>(() => {
     const map = new Map<string, ProspectiveLiveMatch>();
-    (data?.omnikernel?.prospective_matches || []).forEach((m) => {
-      map.set(m.quadrantKey, m);
-    });
-    watchlistMatches.forEach((m) => {
-      if (!map.has(m.quadrantKey)) {
-        map.set(m.quadrantKey, m);
-      }
+    preregQueue.forEach((entry) => {
+      if (!entry.match) return;
+      map.set(entry.quadrantKey, {
+        quadrantKey: entry.quadrantKey,
+        quadrantLabel: entry.quadrantLabel,
+        priorAnchorIso: entry.preregistroIso,
+        priorFechaProbable: entry.fechaProbable,
+        priorMagProyectada: entry.magProyectada,
+        liveEventId: entry.match.liveEventId,
+        liveRegion: entry.match.liveRegion,
+        liveMag: entry.match.liveMag,
+        liveTimestampIso: entry.match.liveTimestampIso,
+        distKm: entry.match.distKm
+      });
     });
     return map;
-  }, [data, watchlistMatches]);
+  }, [preregQueue]);
 
   const matchedList = useMemo<ProspectiveLiveMatch[]>(() => {
     const out: ProspectiveLiveMatch[] = [];
@@ -1071,7 +1311,8 @@ export default function App() {
           en_ventana_24h: q.inWindow,
           match_en_vivo: q.matchedLive || null
         })),
-        matches_prospectivos_en_vivo: matchedList
+        matches_prospectivos_en_vivo: matchedList,
+        cola_preregistros_prospectivos: preregQueue
       },
       zonas_activas_24h: activeZones24h.map((z) => ({
         ...z,
@@ -1831,7 +2072,7 @@ export default function App() {
                   ? 'bg-blue-600 text-white border-blue-600'
                   : 'bg-[var(--panel)]/95 text-[var(--text-main)] border-sky-500/40 hover:bg-[var(--panel-muted)]'
               }`}
-              title="Abrir cálculos prospectivos matemáticos y fechas probables"
+              title="Abrir cálculos prospectivos matemáticos y cola de preregistros"
             >
               <span className={`w-2 h-2 rotate-45 shrink-0 ${isProspectiveOpen ? 'bg-cyan-300' : 'bg-sky-400 shadow-[0_0_6px_#38bdf8]'}`} />
               <CalendarClock className="w-3.5 h-3.5 text-sky-500" />
@@ -1841,7 +2082,7 @@ export default function App() {
                   isProspectiveOpen ? 'text-blue-100' : 'text-blue-500'
                 }`}
               >
-                ({filteredData.filter((z) => evaluateProspectiveRisk(z).isThresholdMet).length})
+                ({preregQueue.length})
               </span>
             </button>
           </div>
@@ -1886,12 +2127,14 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Sub-pestañas OmniKernel */}
+                {/* Sub-pestañas OmniKernel (paridad completa con app.py + Clima Espacial) */}
                 <div className="flex items-center gap-1 p-1.5 border-b border-[var(--border)] bg-[var(--bg)]/50 overflow-x-auto shrink-0">
                   {[
                     { id: 'tcds', label: 'TCDS' },
-                    { id: 'eveto', label: 'E-Veto & G_ext' },
+                    { id: 'space', label: 'Clima Espacial' },
+                    { id: 'eveto', label: 'E-Veto' },
                     { id: 'serie7d', label: 'Serie 7D' },
+                    { id: 'zones', label: `Zonas (${data?.omnikernel?.top_zonas_tcds?.length ?? 0})` },
                     { id: 'focal', label: `Focal (${data?.omnikernel?.focal_zonas.length ?? 0})` },
                     { id: 'forensic', label: 'Forense & SOS' }
                   ].map((tab) => (
@@ -1912,6 +2155,10 @@ export default function App() {
                 <div className="p-3.5 overflow-y-auto space-y-3">
                   {metricsTab === 'tcds' && (
                     <>
+                      {data?.omnikernel && (
+                        <VftGauge vft={data.omnikernel.vft} psi={data.omnikernel.psi} />
+                      )}
+
                       <div className="grid grid-cols-2 gap-2.5">
                         <div className="bg-[var(--panel-muted)] border border-[var(--border)] rounded-lg p-3">
                           <div className="text-[11px] text-[var(--text-dim)]">{tOmni.vft}</div>
@@ -1984,7 +2231,7 @@ export default function App() {
                               {data.omnikernel.gext.G_ext.toFixed(4)}
                             </div>
                             <div className="text-[9px] font-mono text-[var(--text-dim)] truncate">
-                              {data.omnikernel.gext.fuente}
+                              Kp {data.omnikernel.gext.Kp ?? '—'} · Dst {data.omnikernel.gext.Dst ?? '—'}
                             </div>
                           </div>
 
@@ -2014,6 +2261,151 @@ export default function App() {
                         </div>
                       )}
                     </>
+                  )}
+
+                  {metricsTab === 'space' && data?.omnikernel && (
+                    <div className="space-y-3">
+                      {/* Clima Espacial NOAA SWPC (G_ext) */}
+                      <div className="bg-[var(--panel-muted)] border border-[var(--border)] rounded-lg p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-main)]">
+                            <Sun className="w-4 h-4 text-amber-500" />
+                            <span>Clima Espacial · NOAA SWPC (G_ext)</span>
+                          </div>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-500/12 text-blue-500 border border-blue-500/30">
+                            {data.omnikernel.gext.kp_scale || 'G0'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-center font-mono tabular-nums">
+                          <div className="p-2 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <div className="text-[9px] text-[var(--text-dim)]">Índice Kp</div>
+                            <div className="text-sm font-bold text-amber-500">
+                              {data.omnikernel.gext.Kp !== null ? data.omnikernel.gext.Kp.toFixed(2) : '—'}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <div className="text-[9px] text-[var(--text-dim)]">Dst (nT)</div>
+                            <div className="text-sm font-bold text-rose-500">
+                              {data.omnikernel.gext.Dst !== null ? `${data.omnikernel.gext.Dst}` : '—'}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <div className="text-[9px] text-[var(--text-dim)]">P_sw (nPa)</div>
+                            <div className="text-sm font-bold text-sky-500">
+                              {data.omnikernel.gext.P_sw !== null ? data.omnikernel.gext.P_sw.toFixed(3) : '—'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-center font-mono tabular-nums">
+                          <div className="p-2 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <div className="text-[9px] text-[var(--text-dim)]">Viento Solar</div>
+                            <div className="text-xs font-semibold text-[var(--text-main)]">
+                              {data.omnikernel.gext.solar_wind_speed !== undefined && data.omnikernel.gext.solar_wind_speed !== null
+                                ? `${data.omnikernel.gext.solar_wind_speed} km/s`
+                                : '—'}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <div className="text-[9px] text-[var(--text-dim)]">Protones</div>
+                            <div className="text-xs font-semibold text-[var(--text-main)]">
+                              {data.omnikernel.gext.proton_density !== undefined && data.omnikernel.gext.proton_density !== null
+                                ? `${data.omnikernel.gext.proton_density} p/cm³`
+                                : '—'}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <div className="text-[9px] text-[var(--text-dim)]">IMF Bz / Bt</div>
+                            <div className="text-xs font-semibold text-[var(--text-main)]">
+                              {data.omnikernel.gext.bz_gsm !== undefined && data.omnikernel.gext.bz_gsm !== null
+                                ? `${data.omnikernel.gext.bz_gsm} / ${data.omnikernel.gext.bt ?? '—'} nT`
+                                : '—'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {[
+                          {
+                            label: 'Kp normalizado (peso 50%)',
+                            raw: data.omnikernel.gext.Kp !== null ? `${data.omnikernel.gext.Kp}` : null,
+                            norm: data.omnikernel.gext.Kp !== null ? Math.min(1, data.omnikernel.gext.Kp / 9) : 0,
+                            color: 'bg-amber-500'
+                          },
+                          {
+                            label: '|Dst| normalizado (peso 35%)',
+                            raw: data.omnikernel.gext.Dst !== null ? `${data.omnikernel.gext.Dst} nT` : null,
+                            norm: data.omnikernel.gext.Dst !== null ? Math.min(1, Math.abs(data.omnikernel.gext.Dst) / 150) : 0,
+                            color: 'bg-rose-500'
+                          },
+                          {
+                            label: 'P_sw normalizado (peso 15%)',
+                            raw: data.omnikernel.gext.P_sw !== null ? `${data.omnikernel.gext.P_sw} nPa` : null,
+                            norm: data.omnikernel.gext.P_sw !== null ? Math.min(1, data.omnikernel.gext.P_sw / 25) : 0,
+                            color: 'bg-sky-500'
+                          }
+                        ].map((comp) => (
+                          <div key={comp.label} className="space-y-1">
+                            <div className="flex justify-between text-[11px] font-mono">
+                              <span className="text-[var(--text-dim)]">{comp.label}</span>
+                              <span className="text-[var(--text-main)]">
+                                {comp.raw ?? 'Sin desglose'} ({comp.norm.toFixed(3)})
+                              </span>
+                            </div>
+                            <div className="h-1.5 bg-[var(--bg)] rounded overflow-hidden border border-[var(--border)]">
+                              <div
+                                className={`h-full ${comp.color} rounded transition-all`}
+                                style={{ width: `${Math.round(comp.norm * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+
+                        <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-dim)] pt-1 border-t border-[var(--border)]">
+                          <span>G_ext = <strong className="text-[var(--text-main)]">{data.omnikernel.gext.G_ext.toFixed(4)}</strong></span>
+                          <span>Fuente: {data.omnikernel.gext.fuente}</span>
+                        </div>
+                      </div>
+
+                      {/* Efemérides Astronómicas (A_vec + Syzygy) */}
+                      <div className="bg-[var(--panel-muted)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[var(--text-main)]">
+                            Efemérides Astronómicas (A_vec)
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                              data.omnikernel.avec.es_syzygy
+                                ? 'bg-amber-500/15 text-amber-500 border-amber-500/40'
+                                : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                            }`}
+                          >
+                            {data.omnikernel.avec.es_syzygy ? 'SYZYGY ACTIVO' : 'Fase Normal'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-[10px]">
+                          <div className="p-1.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <span className="block text-[9px] text-[var(--text-dim)]">A_vec</span>
+                            <strong>{data.omnikernel.avec.A_vec.toFixed(4)}</strong>
+                          </div>
+                          <div className="p-1.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <span className="block text-[9px] text-[var(--text-dim)]">Fase</span>
+                            <strong>{data.omnikernel.avec.fase_deg.toFixed(1)}°</strong>
+                          </div>
+                          <div className="p-1.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <span className="block text-[9px] text-[var(--text-dim)]">Dist. Lunar</span>
+                            <strong>{data.omnikernel.avec.sd.toFixed(3)}</strong>
+                          </div>
+                          <div className="p-1.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            <span className="block text-[9px] text-[var(--text-dim)]">Factor Sol</span>
+                            <strong>{data.omnikernel.avec.ss.toFixed(3)}</strong>
+                          </div>
+                        </div>
+                        <div className="text-[10px] text-[var(--text-dim)] leading-relaxed">
+                          G_ext y A_vec modulan directamente el tensor cortical global y local Ψ = G·(1 + A) / (H + ε).
+                        </div>
+                      </div>
+                    </div>
                   )}
 
                   {metricsTab === 'eveto' && data?.omnikernel && (
@@ -2057,48 +2449,6 @@ export default function App() {
                           SILENCIO &gt; FALSA ALARMA &gt; FALSO NEGATIVO
                         </div>
                       </div>
-
-                      <div className="bg-[var(--panel-muted)] border border-[var(--border)] rounded-lg p-3 space-y-2.5">
-                        <div className="flex items-center justify-between text-xs font-semibold">
-                          <span>G_ext — Componentes Geomagnéticos</span>
-                          <span className="font-mono text-[10px] text-[var(--text-dim)]">{data.omnikernel.gext.fuente}</span>
-                        </div>
-                        {[
-                          {
-                            label: 'Kp (NOAA)',
-                            raw: data.omnikernel.gext.Kp !== null ? `${data.omnikernel.gext.Kp}` : null,
-                            norm: data.omnikernel.gext.Kp !== null ? Math.min(1, data.omnikernel.gext.Kp / 9) : 0,
-                            color: 'bg-amber-500'
-                          },
-                          {
-                            label: 'Dst (nT)',
-                            raw: data.omnikernel.gext.Dst !== null ? `${data.omnikernel.gext.Dst} nT` : null,
-                            norm: data.omnikernel.gext.Dst !== null ? Math.min(1, Math.abs(data.omnikernel.gext.Dst) / 150) : 0,
-                            color: 'bg-rose-500'
-                          },
-                          {
-                            label: 'P_sw (nPa)',
-                            raw: data.omnikernel.gext.P_sw !== null ? `${data.omnikernel.gext.P_sw}` : null,
-                            norm: data.omnikernel.gext.P_sw !== null ? Math.min(1, data.omnikernel.gext.P_sw / 25) : 0,
-                            color: 'bg-blue-500'
-                          }
-                        ].map((comp) => (
-                          <div key={comp.label} className="space-y-1">
-                            <div className="flex justify-between text-[11px] font-mono">
-                              <span className="text-[var(--text-dim)]">{comp.label}</span>
-                              <span className="text-[var(--text-main)]">
-                                {comp.raw ?? 'Sin desglose'} ({comp.norm.toFixed(3)})
-                              </span>
-                            </div>
-                            <div className="h-1.5 bg-[var(--bg)] rounded overflow-hidden border border-[var(--border)]">
-                              <div
-                                className={`h-full ${comp.color} rounded transition-all`}
-                                style={{ width: `${Math.round(comp.norm * 100)}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
                     </div>
                   )}
 
@@ -2129,6 +2479,64 @@ export default function App() {
                           </tbody>
                         </table>
                       </div>
+                    </div>
+                  )}
+
+                  {metricsTab === 'zones' && data?.omnikernel && (
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-semibold text-[var(--text-main)]">
+                        Zonas Activas TCDS (Top {OMNIKERNEL_CONFIG.TOP_ZONAS} · Grilla 5°×5°)
+                      </div>
+                      {data.omnikernel.top_zonas_tcds.length === 0 ? (
+                        <div className="p-3 rounded-lg bg-[var(--panel-muted)] border border-[var(--border)] text-xs text-[var(--text-dim)]">
+                          Sin anomalías globales detectadas.
+                        </div>
+                      ) : (
+                        <div className="border border-[var(--border)] rounded-lg overflow-hidden">
+                          <table className="w-full text-[11px] font-mono tabular-nums border-collapse">
+                            <thead className="bg-[var(--panel-muted)] text-[var(--text-dim)] border-b border-[var(--border)]">
+                              <tr>
+                                <th className="px-2 py-1.5 text-left">Zona</th>
+                                <th className="px-2 py-1.5 text-left">Estado</th>
+                                <th className="px-2 py-1.5 text-right">Score</th>
+                                <th className="px-2 py-1.5 text-right">Mw</th>
+                                <th className="px-2 py-1.5 text-right">Ev</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {data.omnikernel.top_zonas_tcds.map((tz, i) => (
+                                <tr
+                                  key={`${tz.name}-${i}`}
+                                  onClick={() => {
+                                    if (tz.lat !== undefined && tz.lon !== undefined) {
+                                      globeRef.current?.flyTo(tz.lat, tz.lon, 1.9);
+                                    }
+                                  }}
+                                  className="border-b border-[var(--border)] last:border-b-0 hover:bg-[var(--panel-muted)] cursor-pointer"
+                                >
+                                  <td className="px-2 py-1.5 font-sans font-medium text-[var(--text-main)] truncate max-w-[140px]">
+                                    {tz.focal ? '★ ' : ''}{tz.name}
+                                  </td>
+                                  <td
+                                    className={`px-2 py-1.5 text-[10px] font-bold ${
+                                      tz.state === 'NUCLEACIÓN'
+                                        ? 'text-[var(--accent-red)]'
+                                        : tz.state === 'DISIPACIÓN'
+                                        ? 'text-[var(--accent-yellow)]'
+                                        : 'text-sky-500'
+                                    }`}
+                                  >
+                                    {tz.state}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right">{tz.score.toFixed(1)}</td>
+                                  <td className="px-2 py-1.5 text-right font-bold">{tz.mag.toFixed(1)}</td>
+                                  <td className="px-2 py-1.5 text-right">{tz.count}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -2379,35 +2787,35 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Resumen cuantitativo USGS (tonos LED azul prospectivo) */}
+              {/* Resumen cuantitativo Forward (Cola de Preregistros -> Minuto Cero -> Match USGS) */}
               <div className="grid grid-cols-4 border-b border-[var(--border)] bg-[var(--panel-muted)]/60 text-center shrink-0">
                 <div className="p-2 border-r border-[var(--border)]">
-                  <div className="text-[10px] text-[var(--text-dim)]">≥ 6.0 Mw</div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Prereg.</div>
                   <div className="font-mono tabular-nums text-base font-bold text-sky-400">
-                    {filteredData.filter((z) => z.mag_max >= 6.0).length}
+                    {preregQueue.length}
                   </div>
                 </div>
                 <div className="p-2 border-r border-[var(--border)]">
-                  <div className="text-[10px] text-[var(--text-dim)]">Cuadr. ◆</div>
+                  <div className="text-[10px] text-[var(--text-dim)]">En espera</div>
                   <div className="font-mono tabular-nums text-base font-bold text-blue-500">
-                    {prospectiveQuadrants.length}
+                    {preregQueue.filter((e) => !e.match && clockTickMs <= e.windowEndMs).length}
                   </div>
                 </div>
                 <div className="p-2 border-r border-[var(--border)]">
                   <div className="text-[10px] text-[var(--text-dim)]">Match ✓</div>
                   <div className="font-mono tabular-nums text-base font-bold text-emerald-500">
-                    {matchedQuadrantMap.size}
+                    {matchedList.length}
                   </div>
                 </div>
                 <div className="p-2">
-                  <div className="text-[10px] text-[var(--text-dim)]">Avances Δ</div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Cuadr. ◆</div>
                   <div className="font-mono tabular-nums text-base font-bold text-blue-400">
-                    {prospectiveLog.length}
+                    {prospectiveQuadrants.length}
                   </div>
                 </div>
               </div>
 
-              {/* Barra de fórmula matemática activa */}
+              {/* Barra de fórmula matemática activa + Clima Espacial NOAA */}
               <div className="px-3 py-1.5 border-b border-[var(--border)] bg-blue-500/10 text-[10px] font-mono text-blue-600 dark:text-blue-400 space-y-0.5 shrink-0">
                 <div className="flex items-center justify-between gap-2">
                   <span>t_prob = t₀(USGS) + Δt(Ψ, b, VFT, λ)</span>
@@ -2417,6 +2825,16 @@ export default function App() {
                     </span>
                   )}
                 </div>
+                {data?.omnikernel && (
+                  <div className="flex items-center justify-between gap-2 text-[9px] text-[var(--text-main)]/85">
+                    <span>
+                      Clima Esp.: Kp {data.omnikernel.gext.Kp ?? '—'} · Dst {data.omnikernel.gext.Dst ?? '—'}nT · Psw {data.omnikernel.gext.P_sw ?? '—'}nPa
+                    </span>
+                    <span className={data.omnikernel.avec.es_syzygy ? 'text-amber-500 font-bold' : 'text-sky-500'}>
+                      A_vec {data.omnikernel.avec.A_vec.toFixed(2)} {data.omnikernel.avec.es_syzygy ? '· SYZYGY' : ''}
+                    </span>
+                  </div>
+                )}
                 {data?.omnikernel?.ingestion && (
                   <div className="flex items-center justify-between gap-2 text-[9px] text-[var(--text-dim)]">
                     <span>
@@ -2546,7 +2964,7 @@ export default function App() {
                       : 'text-[var(--text-dim)] hover:text-[var(--text-main)]'
                   }`}
                 >
-                  Críticos / ≥6.0
+                  Cola Prereg. ({preregQueue.length})
                 </button>
                 <button
                   onClick={() => setProspectiveTab('all')}
@@ -2646,13 +3064,154 @@ export default function App() {
                       );
                     })
                   )
+                ) : prospectiveTab === 'critical' ? (
+                  preregQueue.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[var(--text-dim)] space-y-1">
+                      <p className="font-medium text-[var(--text-main)]">
+                        Sin preregistros prospectivos activos en cola
+                      </p>
+                      <p>
+                        Conforme USGS actualice eventos críticos, se abrirán preregistros con su conteo hacia el minuto cero para validar matches reales.
+                      </p>
+                    </div>
+                  ) : (
+                    preregQueue
+                      .slice()
+                      .sort((a, b) => {
+                        const aMatched = a.match ? 1 : 0;
+                        const bMatched = b.match ? 1 : 0;
+                        if (aMatched !== bMatched) return bMatched - aMatched;
+                        const aActive = clockTickMs <= a.windowEndMs ? 1 : 0;
+                        const bActive = clockTickMs <= b.windowEndMs ? 1 : 0;
+                        if (aActive !== bActive) return bActive - aActive;
+                        return a.minutoCeroMs - b.minutoCeroMs;
+                      })
+                      .map((entry) => {
+                        const isMatched = Boolean(entry.match);
+                        const isExpired = !isMatched && clockTickMs > entry.windowEndMs;
+                        const countdownText = formatCountdownToZero(entry.minutoCeroMs, clockTickMs);
+                        const preregFormatted = new Date(entry.preregistroMs).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        });
+                        return (
+                          <div
+                            key={entry.id}
+                            onClick={() => {
+                              globeRef.current?.flyTo(entry.lat, entry.lng, 1.95);
+                              const liveZone = data?.mapa_global.find(
+                                (z) => z.nombre.toLowerCase() === entry.regionName.toLowerCase()
+                              );
+                              if (liveZone) setSelectedZone(liveZone);
+                            }}
+                            className={`px-3.5 py-2.5 border-b border-[var(--border)] hover:bg-[var(--panel-muted)] cursor-pointer transition-colors space-y-1.5 ${
+                              isExpired ? 'opacity-55' : ''
+                            }`}
+                          >
+                            <div className="flex justify-between items-start gap-2">
+                              <span className="font-semibold text-xs text-[var(--text-main)] leading-snug flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`w-2 h-2 rotate-45 shrink-0 ${
+                                    isMatched
+                                      ? 'bg-emerald-500'
+                                      : isExpired
+                                      ? 'bg-slate-400'
+                                      : entry.tier >= 4
+                                      ? 'bg-cyan-400'
+                                      : 'bg-blue-600'
+                                  }`}
+                                />
+                                <span>{entry.regionName}</span>
+                                {isMatched ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/35 text-[9px] font-bold">
+                                    ✓ MATCH EN VIVO
+                                  </span>
+                                ) : isExpired ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-[var(--panel-muted)] text-[var(--text-dim)] border border-[var(--border)] text-[9px] font-semibold">
+                                    Ventana cerrada
+                                  </span>
+                                ) : (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-500 border border-sky-500/35 text-[9px] font-semibold">
+                                    En cola (Espera)
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-mono text-[10px] text-[var(--text-dim)] shrink-0">
+                                Q({entry.quadrantLabel})
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-dim)]">
+                              <span>Preregistro: <strong className="text-[var(--text-main)]">{preregFormatted}</strong></span>
+                              <span className={isMatched ? 'text-emerald-500 font-semibold' : 'text-sky-500 font-semibold'}>
+                                {isMatched ? 'Cumplido en ventana' : countdownText}
+                              </span>
+                            </div>
+
+                            <div
+                              className={`px-2.5 py-1.5 rounded-lg border space-y-0.5 ${
+                                isMatched
+                                  ? 'border-emerald-500/40 bg-emerald-500/10'
+                                  : 'border-sky-500/35 bg-sky-500/10'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span
+                                  className={`font-semibold flex items-center gap-1 ${
+                                    isMatched ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-500'
+                                  }`}
+                                >
+                                  <CalendarClock className="w-3 h-3 shrink-0" />
+                                  <span>{isMatched ? 'Minuto Cero (Cumplido):' : 'Minuto Cero:'}</span>
+                                </span>
+                                <span
+                                  className={`font-mono font-bold text-[var(--text-main)] ${
+                                    isMatched ? 'line-through opacity-75' : ''
+                                  }`}
+                                >
+                                  {entry.fechaProbable}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-dim)]">
+                                <span className={isMatched ? 'line-through opacity-75' : ''}>
+                                  Rango: {entry.rangoFechas} ({entry.horizonLabel})
+                                </span>
+                                <span className={`font-semibold ${isMatched ? 'line-through opacity-75 text-[var(--text-dim)]' : 'text-blue-500'}`}>
+                                  {entry.magProyectada}
+                                </span>
+                              </div>
+                              {entry.match && (
+                                <div className="pt-1 border-t border-emerald-500/25 space-y-0.5 text-[10px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                                  <div>
+                                    ✓ Lista USGS: M {entry.match.liveMag.toFixed(1)} · {entry.match.liveRegion} ·{' '}
+                                    {new Date(entry.match.liveTimestampIso).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit'
+                                    })}
+                                  </div>
+                                  <div className="text-[9px]">
+                                    +{Math.round(entry.match.deltaFromPreregMin / 60)}h {entry.match.deltaFromPreregMin % 60}m desde preregistro ·{' '}
+                                    {entry.match.deltaToZeroMin <= 0
+                                      ? `${Math.abs(Math.round(entry.match.deltaToZeroMin / 60))}h antes de minuto cero`
+                                      : `+${Math.round(entry.match.deltaToZeroMin / 60)}h dentro de tolerancia`}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="text-[10px] text-[var(--text-dim)] font-mono tabular-nums flex items-center justify-between gap-2">
+                              <span>{entry.formulaResumen} · {formatEnergy(entry.energyJoules)}</span>
+                              <span>TCDS {entry.scoreTcds.toFixed(1)}</span>
+                            </div>
+                          </div>
+                        );
+                      })
+                  )
                 ) : (
                   (() => {
-                    const list = (
-                      prospectiveTab === 'critical'
-                        ? filteredData.filter((z) => evaluateProspectiveRisk(z).isThresholdMet)
-                        : filteredData
-                    )
+                    const list = filteredData
                       .slice()
                       .sort((a, b) => b.mag_max - a.mag_max || b.score_tcds - a.score_tcds);
 
@@ -2660,10 +3219,7 @@ export default function App() {
                       return (
                         <div className="p-6 text-center text-xs text-[var(--text-dim)] space-y-1">
                           <p className="font-medium text-[var(--text-main)]">
-                            Sin eventos ≥ 6.0 Mw ni umbrales críticos activos
-                          </p>
-                          <p>
-                            Puedes cambiar a la pestaña &quot;Todas&quot; para consultar la fecha probable y cálculo matemático de todas las zonas medidas en USGS.
+                            Sin registros en el catálogo actual
                           </p>
                         </div>
                       );
@@ -2719,7 +3275,6 @@ export default function App() {
                             )}
                           </div>
 
-                          {/* Bloque matemático LED Azul / Match En Vivo con Fecha Probable */}
                           <div
                             className={`px-2.5 py-1.5 rounded-lg border space-y-0.5 ${
                               zoneMatch
