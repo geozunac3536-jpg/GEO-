@@ -1,8 +1,15 @@
 name: Android APK Auto-Update
 
+# El APK es solo el "cascarón" nativo: carga la app desde GitHub Pages
+# (server.url en capacitor.config.json). Los cambios de código llegan solos
+# vía deploy-pages.yml; este APK solo se recompila si cambia la parte nativa.
 on:
   push:
     branches: [main, master]
+    paths:
+      - capacitor.config.json
+      - .github/workflows/android.yml
+      - public/offline.html
   workflow_dispatch:
 
 concurrency:
