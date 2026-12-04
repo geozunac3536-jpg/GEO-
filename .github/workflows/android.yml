@@ -11,8 +11,7 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - run: npm install
       - run: npm install @capacitor/core @capacitor/android && npm install -D @capacitor/cli
-      - run: npx vite build --base=./
-      - run: npx cap init GeoSigma com.omnikernel.geosigma --web-dir=dist
+      - run: npx vite build --base=.
       - run: npx cap add android
       - name: Permisos de ubicación
         run: sed -i 's#</manifest>#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/><uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/></manifest>#' android/app/src/main/AndroidManifest.xml
