@@ -1,7 +1,7 @@
 {
-  "appId": "com.omnikernel.<<ID_UNICO>>",
-  "appName": "<<NOMBRE_VISIBLE>>",
-  "webDir": "<<CARPETA_SALIDA>>",
+  "appId": "com.omnikernel.geosigma",
+  "appName": "GeoSigma",
+  "webDir": "dist",
   "server": {
     "androidScheme": "https"
   },
