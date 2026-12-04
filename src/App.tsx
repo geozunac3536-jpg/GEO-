@@ -47,6 +47,17 @@ import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { Globe3D, Globe3DHandle, ProspectiveQuadrantMarker } from './Globe3D';
 import {
+  FRAGILIDAD_CONFIG,
+  EMPTY_FIELD,
+  FragilityField,
+  FragilityCell,
+  CatalogEvent,
+  stepFragilityField,
+  baseRateP0,
+  sealOf,
+  certaintyStats
+} from './fragilidad';
+import {
   DataSourceMode,
   OmniLang,
   OMNI_LABELS,
@@ -543,6 +554,16 @@ export default function App() {
     gExtAtPrereg: number;
     aVecAtPrereg: number;
     match?: ProspectivePreregMatch;
+    /** Probabilidad base por azar (tasa de fondo USGS) en la ventana y radio. */
+    p0?: number;
+    /** Sello FNV-1a de los parámetros al momento del prerregistro. */
+    sealHash?: string;
+    /** Prerregistro previo cercano del que migró la certeza (cadena). */
+    parentId?: string;
+    /** Momento en que la celda pasó a disipación antes del cierre. */
+    retiredIso?: string;
+    /** Radio de evaluación usado (km). */
+    radioKm?: number;
   }
 
   const PREREG_STORAGE_KEY = 'geosigma_prospective_prereg_v1';
@@ -558,6 +579,22 @@ export default function App() {
     }
     return [];
   });
+
+  // --- Campo de Fragilidad TCDS (evoluciona por ciclo USGS, no por reloj) ---
+  const FRAGILITY_STORAGE_KEY = 'geosigma_fragility_field_v1';
+  const [fragilityField, setFragilityField] = useState<FragilityField>(() => {
+    try {
+      const raw = localStorage.getItem(FRAGILITY_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.cells) return parsed as FragilityField;
+      }
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+    return EMPTY_FIELD;
+  });
+  const fragilityRef = useRef<FragilityField>(fragilityField);
 
   const [clockTickMs, setClockTickMs] = useState<number>(() => Date.now());
   useEffect(() => {
@@ -660,7 +697,7 @@ export default function App() {
           if (ev.tMs > entry.windowEndMs) return;
           if (ev.mag < entry.magMinMatch) return;
           const distKm = Math.round(haversineKm(ev.lat, ev.lng, entry.lat, entry.lng));
-          if (ev.qKey !== entry.quadrantKey && distKm > 320) return;
+          if (distKm > (entry.radioKm ?? FRAGILIDAD_CONFIG.RADIO_KM)) return;
 
           if (!bestEv || ev.mag > bestEv.mag || (ev.mag === bestEv.mag && ev.tMs > bestEv.tMs)) {
             bestEv = ev;
@@ -686,6 +723,34 @@ export default function App() {
         };
       });
 
+      // Paso 1b: avanzar el campo de fragilidad un ciclo USGS (solo si USGS cambió)
+      const nextField = stepFragilityField(fragilityRef.current, data.mapa_global, nowMs);
+      if (nextField !== fragilityRef.current) {
+        fragilityRef.current = nextField;
+        setFragilityField(nextField);
+        try {
+          localStorage.setItem(FRAGILITY_STORAGE_KEY, JSON.stringify(nextField));
+        } catch {
+          // Ignorar si localStorage está restringido
+        }
+        // Marcar retiro por disipación (no altera el conteo estricto: sin evento = posible FP)
+        queue = queue.map((entry) => {
+          if (entry.match || entry.retiredIso || nowMs > entry.windowEndMs) return entry;
+          const cell = nextField.cells[entry.quadrantKey];
+          if (cell && cell.state === 'disipando') {
+            return { ...entry, retiredIso: new Date(nowMs).toISOString() };
+          }
+          return entry;
+        });
+      }
+
+      const catalog: CatalogEvent[] = liveEvents.map((ev) => ({
+        lat: ev.lat,
+        lng: ev.lng,
+        mag: ev.mag,
+        tMs: ev.tMs
+      }));
+
       // Paso 2: Preregistrar nuevos cálculos prospectivos nacidos de las actualizaciones USGS actuales
       // (sin sobrescribir preregistros activos en espera para conservar su fecha de preregistro y minuto cero).
       data.mapa_global.forEach((zone) => {
@@ -707,8 +772,33 @@ export default function App() {
         );
         if (hasActiveOrSameAnchor) return;
 
+        const windowEndMs = minutoCeroMs + (info.uncertaintyHours + 24) * 3600000;
+        const magMinMatch = Math.max(2.5, Number((zone.mag_max - 0.5).toFixed(1)));
+        const preregistroIso = new Date(nowMs).toISOString();
+        const parent = queue.find(
+          (e) =>
+            !e.match &&
+            e.preregistroMs < nowMs &&
+            nowMs - e.windowEndMs <= 72 * 3600000 &&
+            haversineKm(e.lat, e.lng, qlat, qlng) <= FRAGILIDAD_CONFIG.RADIO_KM * 2
+        );
+
         queue.unshift({
           id: `${qKey}__${anchorMs}`,
+          radioKm: FRAGILIDAD_CONFIG.RADIO_KM,
+          p0: baseRateP0(catalog, qlat, qlng, magMinMatch, windowEndMs - nowMs),
+          sealHash: sealOf({
+            qKey,
+            preregistroIso,
+            minutoCeroIso: info.probableIso,
+            windowEndMs,
+            magMinMatch,
+            psi: info.psiLocal,
+            b: info.bLocal,
+            vft: info.vftLocal,
+            radio: FRAGILIDAD_CONFIG.RADIO_KM
+          }),
+          parentId: parent?.id,
           quadrantKey: qKey,
           quadrantLabel: `${Math.abs(qlat)}°${qlat >= 0 ? 'N' : 'S'}, ${Math.abs(qlng)}°${qlng >= 0 ? 'E' : 'W'}`,
           lat: qlat,
@@ -717,17 +807,17 @@ export default function App() {
           tier: info.tier,
           riskLevel: info.riskLevel,
           preregistroMs: nowMs,
-          preregistroIso: new Date(nowMs).toISOString(),
+          preregistroIso,
           anchorMs,
           anchorIso: info.anchorIso,
           minutoCeroMs,
           minutoCeroIso: info.probableIso,
-          windowEndMs: minutoCeroMs + (info.uncertaintyHours + 24) * 3600000,
+          windowEndMs,
           fechaProbable: info.fechaProbable,
           rangoFechas: info.rangoFechas,
           horizonLabel: info.horizonLabel,
           magProyectada: info.magProyectada,
-          magMinMatch: Math.max(2.5, Number((zone.mag_max - 0.5).toFixed(1))),
+          magMinMatch,
           scoreTcds: zone.score_tcds,
           psiLocal: info.psiLocal,
           bLocal: info.bLocal,
@@ -741,13 +831,8 @@ export default function App() {
       });
     }
 
-    // Conservar matches confirmados 7 días y preregistros vencidos sin match hasta 48h
-    queue = queue
-      .filter((e) => {
-        if (e.match) return nowMs - e.match.liveTimestampMs <= 7 * 86400000;
-        return nowMs - e.windowEndMs <= 48 * 3600000;
-      })
-      .slice(0, 120);
+    // Bitácora permanente: se conservan VP y posibles FP (sin borrar fallos).
+    queue = queue.slice(0, 2000);
 
     try {
       localStorage.setItem(PREREG_STORAGE_KEY, JSON.stringify(queue));
@@ -783,6 +868,25 @@ export default function App() {
     matchedQuadrantMap.forEach((v) => out.push(v));
     return out;
   }, [matchedQuadrantMap]);
+
+  const certeza = useMemo(
+    () =>
+      certaintyStats(
+        preregQueue.map((e) => ({
+          matched: Boolean(e.match),
+          windowEndMs: e.windowEndMs,
+          p0: e.p0,
+          retiredIso: e.retiredIso
+        })),
+        clockTickMs
+      ),
+    [preregQueue, clockTickMs]
+  );
+
+  const fragilityCells = useMemo(
+    () => (Object.values(fragilityField.cells) as FragilityCell[]).filter((c) => c.state !== 'basal'),
+    [fragilityField]
+  );
 
   const findZoneMatch = (zone: Region): ProspectiveLiveMatch | undefined => {
     if (zone.lat !== undefined && zone.lng !== undefined) {
@@ -1681,6 +1785,7 @@ export default function App() {
           ref={globeRef}
           zones={filteredData}
           prospectiveQuadrants={prospectiveQuadrants}
+          fragilityCells={fragilityCells}
           selectedZone={selectedZone}
           userLoc={userLoc}
           isDark={isDark}
@@ -2794,31 +2899,52 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Resumen cuantitativo Forward (Cola de Preregistros -> Minuto Cero -> Match USGS) */}
-              <div className="grid grid-cols-4 border-b border-[var(--border)] bg-[var(--panel-muted)]/60 text-center shrink-0">
-                <div className="p-2 border-r border-[var(--border)]">
-                  <div className="text-[10px] text-[var(--text-dim)]">Prereg.</div>
-                  <div className="font-mono tabular-nums text-base font-bold text-sky-400">
-                    {preregQueue.length}
+              {/* Control de certeza: VP / posible FP sobre ventanas cerradas, frente a p₀ (azar) */}
+              <div className="border-b border-[var(--border)] bg-[var(--panel-muted)]/60 shrink-0 px-3 py-2 space-y-1.5">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-[11px] font-semibold text-[var(--text-main)]">Control de certeza</span>
+                  <span className="text-[10px] font-mono text-[var(--text-dim)]">
+                    n={certeza.cerradas} cerradas · radio {FRAGILIDAD_CONFIG.RADIO_KM} km
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 text-center">
+                  <div>
+                    <div className="font-mono tabular-nums text-base font-bold text-teal-500">{certeza.vp}</div>
+                    <div className="text-[9px] text-[var(--text-dim)] leading-tight">Verdadero positivo</div>
+                  </div>
+                  <div>
+                    <div className="font-mono tabular-nums text-base font-bold text-orange-400">{certeza.fp}</div>
+                    <div className="text-[9px] text-[var(--text-dim)] leading-tight">
+                      Posible falso positivo{certeza.retirados > 0 ? ` (${certeza.retirados} disip.)` : ''}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-mono tabular-nums text-base font-bold text-sky-400">{certeza.pendientes}</div>
+                    <div className="text-[9px] text-[var(--text-dim)] leading-tight">En espera</div>
+                  </div>
+                  <div>
+                    <div className="font-mono tabular-nums text-base font-bold text-[var(--text-main)]">
+                      {certeza.tasa === null ? '—' : `${Math.round(certeza.tasa * 100)}%`}
+                    </div>
+                    <div className="text-[9px] text-[var(--text-dim)] leading-tight">Tasa VP</div>
                   </div>
                 </div>
-                <div className="p-2 border-r border-[var(--border)]">
-                  <div className="text-[10px] text-[var(--text-dim)]">En espera</div>
-                  <div className="font-mono tabular-nums text-base font-bold text-blue-500">
-                    {preregQueue.filter((e) => !e.match && clockTickMs <= e.windowEndMs).length}
+                {certeza.cerradas > 0 && (
+                  <div className="flex h-1.5 rounded-full overflow-hidden bg-[var(--border)]">
+                    <div className="bg-teal-500" style={{ width: `${(certeza.vp / certeza.cerradas) * 100}%` }} />
+                    <div className="bg-orange-400" style={{ width: `${(certeza.fp / certeza.cerradas) * 100}%` }} />
                   </div>
+                )}
+                <div className="flex justify-between text-[10px] font-mono text-[var(--text-dim)]">
+                  <span>p₀ medio (azar): {certeza.p0Medio === null ? '—' : `${Math.round(certeza.p0Medio * 100)}%`}</span>
+                  <span>
+                    Ganancia: <strong className="text-[var(--text-main)]">{certeza.ganancia === null ? '—' : `${certeza.ganancia.toFixed(2)}×`}</strong>
+                  </span>
                 </div>
-                <div className="p-2 border-r border-[var(--border)]">
-                  <div className="text-[10px] text-[var(--text-dim)]">Match ✓</div>
-                  <div className="font-mono tabular-nums text-base font-bold text-emerald-500">
-                    {matchedList.length}
-                  </div>
-                </div>
-                <div className="p-2">
-                  <div className="text-[10px] text-[var(--text-dim)]">Cuadr. ◆</div>
-                  <div className="font-mono tabular-nums text-base font-bold text-blue-400">
-                    {prospectiveQuadrants.length}
-                  </div>
+                <div className="text-[10px] font-mono text-[var(--text-dim)]">
+                  Ciclo USGS #{fragilityField.cycleCount} · celdas acumulando:{' '}
+                  {fragilityCells.filter((c) => c.state === 'acumulando').length} · irreversibles:{' '}
+                  {fragilityCells.filter((c) => c.state === 'irreversible').length}
                 </div>
               </div>
 
@@ -3133,11 +3259,11 @@ export default function App() {
                                 <span>{entry.regionName}</span>
                                 {isMatched ? (
                                   <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/35 text-[9px] font-bold">
-                                    ✓ MATCH EN VIVO
+                                    Verdadero positivo
                                   </span>
                                 ) : isExpired ? (
-                                  <span className="px-1.5 py-0.5 rounded bg-[var(--panel-muted)] text-[var(--text-dim)] border border-[var(--border)] text-[9px] font-semibold">
-                                    Ventana cerrada
+                                  <span className="px-1.5 py-0.5 rounded bg-orange-500/12 text-orange-500 border border-orange-500/35 text-[9px] font-semibold">
+                                    Posible falso positivo{entry.retiredIso ? ' · disipado' : ''}
                                   </span>
                                 ) : (
                                   <span className="px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-500 border border-sky-500/35 text-[9px] font-semibold">
@@ -3151,7 +3277,12 @@ export default function App() {
                             </div>
 
                             <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-dim)]">
-                              <span>Preregistro: <strong className="text-[var(--text-main)]">{preregFormatted}</strong></span>
+                              <span>
+                                Preregistro: <strong className="text-[var(--text-main)]">{preregFormatted}</strong>
+                                {entry.sealHash ? ` · sello ${entry.sealHash}` : ''}
+                                {entry.p0 !== undefined ? ` · p₀ ${Math.round(entry.p0 * 100)}%` : ''}
+                                {entry.parentId ? ' · migrado' : ''}
+                              </span>
                               <span className={isMatched ? 'text-emerald-500 font-semibold' : 'text-sky-500 font-semibold'}>
                                 {isMatched ? 'Cumplido en ventana' : countdownText}
                               </span>
