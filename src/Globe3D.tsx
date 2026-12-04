@@ -22,6 +22,7 @@ import { mesh as topoMesh } from 'topojson-client';
 import countriesAtlas from 'world-atlas/countries-50m.json';
 import { OMNIKERNEL_CONFIG, Region } from './omnikernel';
 import { TECTONIC_FAULTS, FaultType } from './tectonicPlates';
+import { FRAGILIDAD_CONFIG, FragilityCell } from './fragilidad';
 
 export interface ProspectiveQuadrantMarker {
   id: string;
@@ -64,6 +65,8 @@ export interface Globe3DHandle {
 interface Globe3DProps {
   zones: Region[];
   prospectiveQuadrants?: ProspectiveQuadrantMarker[];
+  /** Celdas del campo de fragilidad (no basales) a iluminar con radio RADIO_KM. */
+  fragilityCells?: FragilityCell[];
   selectedZone: Region | null;
   userLoc: [number, number] | null;
   isDark: boolean;
@@ -279,6 +282,40 @@ function buildGeoCircleGeometry(
   return g;
 }
 
+function buildGeoCapGeometry(
+  centerLat: number,
+  centerLon: number,
+  radiusKm: number,
+  globeRadius = 1.011,
+  segments = 64
+): THREE.BufferGeometry {
+  const centerDir = latLngToVector3(centerLat, centerLon, 1).normalize();
+  const ref = Math.abs(centerDir.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const tangentU = new THREE.Vector3().crossVectors(ref, centerDir).normalize();
+  const tangentV = new THREE.Vector3().crossVectors(centerDir, tangentU).normalize();
+  const ang = radiusKm / 6371.0;
+  const center = centerDir.clone().multiplyScalar(globeRadius);
+  const rim: THREE.Vector3[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    rim.push(
+      centerDir
+        .clone()
+        .multiplyScalar(Math.cos(ang))
+        .addScaledVector(tangentU, Math.sin(ang) * Math.cos(a))
+        .addScaledVector(tangentV, Math.sin(ang) * Math.sin(a))
+        .multiplyScalar(globeRadius)
+    );
+  }
+  const positions: number[] = [];
+  for (let i = 0; i < segments; i++) {
+    positions.push(center.x, center.y, center.z, rim[i].x, rim[i].y, rim[i].z, rim[i + 1].x, rim[i + 1].y, rim[i + 1].z);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  return g;
+}
+
 interface MarkerRecord {
   hitMesh: THREE.Mesh;
 }
@@ -287,6 +324,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
   {
     zones,
     prospectiveQuadrants = [],
+    fragilityCells = [],
     selectedZone,
     userLoc,
     isDark,
@@ -335,6 +373,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     graticuleMat: THREE.LineBasicMaterial;
     markersGroup: THREE.Group;
     prospectiveGroup: THREE.Group;
+    fragilityGroup: THREE.Group;
     userGroup: THREE.Group;
     selectionRing: THREE.Mesh;
     focalBeaconHit: THREE.Mesh;
@@ -644,6 +683,8 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     scene.add(markersGroup);
     const prospectiveGroup = new THREE.Group();
     scene.add(prospectiveGroup);
+    const fragilityGroup = new THREE.Group();
+    scene.add(fragilityGroup);
     const userGroup = new THREE.Group();
     scene.add(userGroup);
 
@@ -664,6 +705,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
       graticuleMat,
       markersGroup,
       prospectiveGroup,
+      fragilityGroup,
       userGroup,
       selectionRing,
       focalBeaconHit,
@@ -960,18 +1002,9 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
         }
       }
 
-      // En ventana temporal activa vs registros pasados (semáforos atenuados para evitar falsa alarma)
-      const colorHex = inWindow
-        ? zone.estado === 'Crítico'
-          ? 0xef4444
-          : zone.estado === 'En Observación'
-          ? 0xf59e0b
-          : 0x10b981
-        : zone.estado === 'Crítico'
-        ? 0x9e676d
-        : zone.estado === 'En Observación'
-        ? 0x99835b
-        : 0x5c7f75;
+      // Registros USGS = eventos ya ocurridos: tono neutro, sin semáforo ni pulso.
+      // La opacidad decae con la antigüedad; el tamaño sigue la magnitud.
+      const colorHex = isDarkRef.current ? 0xb4c0d0 : 0x55657a;
 
       const baseRadius = THREE.MathUtils.clamp(
         0.010 + Math.max(0, zone.mag_max - 1.5) * 0.0044,
@@ -979,7 +1012,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
         0.038
       );
       const coreRadius = inWindow ? baseRadius : baseRadius * 0.72;
-      const coreOpacity = inWindow ? 0.9 : 0.28;
+      const coreOpacity = inWindow ? 0.75 : 0.3;
 
       const pos = latLngToVector3(zone.lat, zone.lng, inWindow ? 1.016 : 1.013);
       const normal = pos.clone().normalize();
@@ -998,22 +1031,6 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
 
       s.markersGroup.add(coreMesh);
 
-      if (inWindow) {
-        const ringGeom = new THREE.RingGeometry(coreRadius * 1.15, coreRadius * 1.48, 20);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: colorHex,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.34,
-          depthWrite: false
-        });
-        const ringMesh = new THREE.Mesh(ringGeom, ringMat);
-        ringMesh.position.copy(pos);
-        ringMesh.quaternion.copy(quat);
-        ringMesh.renderOrder = 8;
-        s.markersGroup.add(ringMesh);
-      }
-
       const hitGeom = new THREE.SphereGeometry(Math.max(0.028, coreRadius * 1.8), 10, 10);
       const hitMat = new THREE.MeshBasicMaterial({ visible: false });
       const hitMesh = new THREE.Mesh(hitGeom, hitMat);
@@ -1023,7 +1040,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
       s.markersGroup.add(hitMesh);
       s.markerRecords.push({ hitMesh });
     });
-  }, [zones, activeWindowHours]);
+  }, [zones, activeWindowHours, isDark]);
 
   // --- Marcadores Prospectivos en Tonos LED Azul por Cuadrante (Estáticos, Sin Pulsación) ---
   useEffect(() => {
@@ -1099,6 +1116,46 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
       s.prospectiveRecords.push({ hitMesh });
     });
   }, [prospectiveQuadrants]);
+
+  // --- Campo de Fragilidad: iluminación del área (radio RADIO_KM) por celda, sin alarma ---
+  useEffect(() => {
+    const s = sceneObjsRef.current;
+    if (!s) return;
+    s.fragilityGroup.children.forEach((child) => {
+      const m = child as THREE.Mesh;
+      m.geometry?.dispose();
+      (m.material as THREE.Material)?.dispose();
+    });
+    s.fragilityGroup.clear();
+
+    fragilityCells.forEach((c) => {
+      if (!Number.isFinite(c.lat) || !Number.isFinite(c.lng)) return;
+      const fillOpacity =
+        c.state === 'irreversible' ? 0.42 : c.state === 'acumulando' ? 0.1 + 0.22 * c.vft : 0.06;
+      const fillColor = c.state === 'irreversible' ? 0x3d6bff : 0x5b8cff;
+      const capMat = new THREE.MeshBasicMaterial({
+        color: fillColor,
+        transparent: true,
+        opacity: fillOpacity,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      const cap = new THREE.Mesh(buildGeoCapGeometry(c.lat, c.lng, FRAGILIDAD_CONFIG.RADIO_KM), capMat);
+      cap.renderOrder = 6;
+      const ringMat = new THREE.LineBasicMaterial({
+        color: c.state === 'irreversible' ? 0x9db5ff : 0x7fa4ff,
+        transparent: true,
+        opacity: c.state === 'disipando' ? 0.25 : c.state === 'irreversible' ? 0.9 : 0.55,
+        depthWrite: false
+      });
+      const ring = new THREE.LineSegments(
+        buildGeoCircleGeometry(c.lat, c.lng, FRAGILIDAD_CONFIG.RADIO_KM, 1.012),
+        ringMat
+      );
+      ring.renderOrder = 6;
+      s.fragilityGroup.add(cap, ring);
+    });
+  }, [fragilityCells]);
 
   // --- Halo de Zona Seleccionada ---
   useEffect(() => {
