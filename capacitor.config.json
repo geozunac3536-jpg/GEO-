@@ -3,6 +3,8 @@
   "appName": "GeoSigma",
   "webDir": "dist",
   "server": {
+    "url": "https://geozunac3536-jpg.github.io/GEO-/",
+    "errorPath": "offline.html",
     "androidScheme": "https"
   },
   "android": {

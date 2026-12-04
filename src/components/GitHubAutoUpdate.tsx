@@ -195,8 +195,11 @@ export const GitHubAutoUpdater: React.FC = () => {
     const checkGitHubUpdate = async () => {
       if (!navigator.onLine) return;
 
-      // 1. In web/PWA mode, verify version.json directly against running commit
-      if (!nativeApp) {
+      // 1. Web/PWA y APK en modo "live" (carga desde GitHub Pages):
+      //    compara version.json publicado contra el commit en ejecución y recarga.
+      //    En el APK live esto actualiza la app sin reinstalar.
+      const liveShell = !nativeApp || window.location.hostname !== 'localhost';
+      if (liveShell) {
         try {
           const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
           if (res.ok) {
@@ -219,8 +222,9 @@ export const GitHubAutoUpdater: React.FC = () => {
         }
       }
 
-      // 2. Check GitHub rolling 'latest' release for newer APK builds
-      if (nativeApp) {
+      // 2. Solo APK empaquetado (antiguo, sirve desde https://localhost):
+      //    ofrece descargar el APK live una única vez. El APK live no lo muestra.
+      if (nativeApp && !liveShell) {
         try {
           const res = await fetch(
             `https://api.github.com/repos/${repo}/releases/tags/latest`,
