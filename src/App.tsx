@@ -61,6 +61,11 @@ import {
   fetchOmniKernelFirebase,
   haversineKm
 } from './omnikernel';
+import {
+  GitHubAutoUpdater,
+  OfflineIndicator,
+  PWAInstallButton
+} from './components/GitHubAutoUpdate';
 
 // --- Componentes de Apoyo ---
 
@@ -1587,6 +1592,8 @@ export default function App() {
               <span>Firebase</span>
             </button>
           </div>
+
+          <PWAInstallButton />
 
           <StatusBadge status={data?.estado_global || 'SINCRONIZANDO'} />
 
@@ -3690,6 +3697,9 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <OfflineIndicator />
+      <GitHubAutoUpdater />
     </div>
   );
 }
