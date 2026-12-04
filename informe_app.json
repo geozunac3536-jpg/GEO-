@@ -1,0 +1,203 @@
+{
+  "informe_version": "1.0.0",
+  "generado_utc": "2026-12-03T20:58:00.000Z",
+  "aplicacion": {
+    "nombre": "GeoSigma",
+    "subtitulo": "Sistema de Dinámica Cortical · OmniKernel Unified",
+    "descripcion": "Global Tectonic Activity Monitor providing real-time seismic insights and risk assessment.",
+    "modelo_cientifico": {
+      "nombre": "Teoría Cromodinámica Sincrónica (TCDS)",
+      "autor": "Genaro Carrasco Ozuna",
+      "orcid": "0009-0005-6358-9910",
+      "doi": "10.5281/zenodo.18712553"
+    },
+    "idiomas_soportados": ["es", "en", "ja"],
+    "permisos": ["geolocation"]
+  },
+  "stack_tecnologico": {
+    "framework": "React 19.0.0 + Vite 6.2.0 + TypeScript ~5.8.2",
+    "estilos": "Tailwind CSS 4.1.14",
+    "motor_3d": "Three.js 0.187.0",
+    "cartografia_vectorial": [
+      "world-atlas 2.0.2 (countries-50m.json)",
+      "topojson-client 3.1.0"
+    ],
+    "animacion_iconos": [
+      "motion 12.23.24",
+      "lucide-react 0.546.0"
+    ],
+    "exportacion": [
+      "html2canvas 1.4.1",
+      "jspdf 4.2.1",
+      "Exportación nativa JSON (GeoSigma_Informe_<timestamp>.json)"
+    ]
+  },
+  "arquitectura_archivos": [
+    {
+      "ruta": "/index.html",
+      "rol": "Documento HTML raíz y metadatos OpenGraph"
+    },
+    {
+      "ruta": "/metadata.json",
+      "rol": "Metadatos de la aplicación y permisos solicitados"
+    },
+    {
+      "ruta": "/src/main.tsx",
+      "rol": "Punto de entrada React DOM"
+    },
+    {
+      "ruta": "/src/index.css",
+      "rol": "Configuración Tailwind CSS v4, variables de tema claro/oscuro y estilos del visor"
+    },
+    {
+      "ruta": "/src/omnikernel.ts",
+      "rol": "Motor matemático TCDS/OmniKernel en vivo (USGS + NOAA + efemérides) y cliente Firebase RTDB"
+    },
+    {
+      "ruta": "/src/tectonicPlates.ts",
+      "rol": "Trazado vectorial de 28 fallas y límites de placas tectónicas globales"
+    },
+    {
+      "ruta": "/src/Globe3D.tsx",
+      "rol": "Globo terráqueo 3D traslúcido con divisiones políticas, fallas, marcadores sísmicos y cuadrantes LED azules"
+    },
+    {
+      "ruta": "/src/App.tsx",
+      "rol": "Orquestación de estado, polling cada 30 min, registro prospectivo, menús plegables, alarmas y exportadores PDF/JSON"
+    },
+    {
+      "ruta": "/informe_app.json",
+      "rol": "Informe técnico y operativo estructurado de la aplicación"
+    }
+  ],
+  "fuentes_de_datos": {
+    "intervalo_actualizacion_automatica_ms": 1800000,
+    "intervalo_actualizacion_legible": "30 minutos (intradiario ligero all_day.geojson sobre caché de 30 días)",
+    "renovacion_prospectiva_global_horas": 24,
+    "alcance_prospectivo_dias": 30,
+    "modo_en_vivo": {
+      "ingesta_global_30d_cada_24h": [
+        "CSV global 30d: https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_month.csv",
+        "QuakeML 1.2 global 30d: USGS FDSN Event API (format=quakeml, minmagnitude=4.5)",
+        "XML Atom global 30d: https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_month.atom"
+      ],
+      "ingesta_intradiaria_cada_30m": [
+        "GeoJSON 24h ligero: https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson"
+      ],
+      "clima_espacial_noaa": "NOAA SWPC (índices Kp, Dst y presión dinámica del viento solar P_sw para G_ext)",
+      "efemerides_astronomicas": "Cálculo astronómico local (A_vec, fase_deg, condición syzygy)"
+    },
+    "modo_firebase": {
+      "endpoint": "https://geozigma-964d1-default-rtdb.firebaseio.com/omnikernel_status.json",
+      "rol": "Fuente remota alternativa sincronizada con backend OmniKernel"
+    }
+  },
+  "motor_matematico_tcds": {
+    "configuracion": {
+      "USGS_DIAS_BVALUE": 30,
+      "USGS_DIAS_ALERTAS": 30,
+      "USGS_DIAS_PROSPECTIVA": 30,
+      "USGS_RENEWAL_HOURS": 24,
+      "MAG_MIN_BVALUE": 2.5,
+      "MAG_MIN_ALERTAS": 4.5,
+      "TOP_ZONAS": 12,
+      "PSI_NUCLEACION": 3.5,
+      "PSI_DISIPACION": 1.5,
+      "BVALUE_CRITICO": 0.7,
+      "VFT_ALERTA": 0.7,
+      "VFT_WATCH": 0.45,
+      "EPSILON": 0.0001,
+      "UMBRAL_EVETO": -0.05,
+      "MIN_EVENTOS_BVALUE": 15,
+      "TIMEOUT_MS": 18000
+    },
+    "zona_focal_referencia": {
+      "nombre": "Orizaba-Córdoba-Ixtaczoquitlán",
+      "latitud": 18.85,
+      "longitud": -97.1,
+      "radio_km": 300
+    },
+    "niveles_riesgo_prospectivo": [
+      {
+        "tier": 1,
+        "etiqueta": "Nivel I · Basal",
+        "criterio": "Actividad por debajo de umbrales de observación",
+        "interviene_en_alarma": false
+      },
+      {
+        "tier": 2,
+        "etiqueta": "Nivel II · Observación Activa",
+        "criterio": "Estado 'En Observación', mag_max >= 4.5 Mw o score_tcds >= 5.5",
+        "interviene_en_alarma": false
+      },
+      {
+        "tier": 3,
+        "etiqueta": "Nivel III · Umbral Crítico",
+        "criterio": "Estado 'Crítico', score_tcds >= 8.0 o (mag_max >= 5.0 Mw y profundidad < 10 km)",
+        "interviene_en_alarma": false
+      },
+      {
+        "tier": 4,
+        "etiqueta": "Nivel IV · Crítico Mayor (≥ 6.0 Mw)",
+        "criterio": "mag_max >= 6.0 Mw (monitoreo matemático registral sin disparo automático adicional de alarma)",
+        "interviene_en_alarma": false
+      }
+    ],
+    "proyeccion_fecha_probable": {
+      "formula": "t_prob = t0(USGS) + Δt(Ψ_local, b_local, VFT_local, profundidad, tasa_eventos)",
+      "salida": ["fechaProbable", "rangoFechas", "horizonLabel", "magProyectada", "vftLocal", "bLocal"]
+    },
+    "emparejamiento_en_vivo": {
+      "regla_lista_en_vivo": "Nunca se eliminan ni ocultan registros de la lista en vivo (Histórico Real · USGS); los eventos que cumplen una proyección previa muestran el distintivo '✓ Match Prospectivo'.",
+      "regla_lista_prospectiva": "Los cálculos prospectivos emparejados muestran el distintivo '✓ MATCH EN VIVO', tachan (line-through) la fecha probable y magnitud proyectada cumplidas, y muestran el evento real confirmado."
+    }
+  },
+  "visualizacion_globo_3d": {
+    "esfera": "Globo terráqueo 3D traslúcido (MeshPhysicalMaterial + halo atmosférico Fresnel + retícula de 30°)",
+    "divisiones_politicas": "Fronteras internacionales y líneas de costa vectoriales desde world-atlas/countries-50m.json",
+    "fallas_tectonicas": {
+      "total": 28,
+      "subduccion": 13,
+      "divergentes": 7,
+      "transformantes": 8
+    },
+    "marcadores_prospectivos_cuadrante": {
+      "grilla": "5° x 5°",
+      "geometria": "Octaedro/rombo LED azul con marco cuadrado de cuadrante (distinto a las esferas sísmicas USGS, sin pulsación)",
+      "paleta_hex": {
+        "tier_4_mag_6_plus": "#00d4ff",
+        "tier_3_umbral_critico": "#2563eb",
+        "tier_2_observacion": "#38bdf8",
+        "tier_1_basal": "#60a5fa",
+        "match_en_vivo": "#10b981",
+        "fuera_de_ventana_24h": "#3b6ea5"
+      }
+    },
+    "regla_ventana_temporal": {
+      "ventana_activa_horas": 24,
+      "comportamiento_fuera_ventana": "Atenuación de intensidad visual en semáforos del globo, Radar, Detalle de zona, Registro Prospectivo y Tabla de Datos; exclusión de disparo automático de alarma sonora."
+    }
+  },
+  "interfaz_y_controles": {
+    "menus_plegables_ocultos_por_defecto": [
+      "Radar de Zonas",
+      "Métricas OmniKernel (TCDS, E-Veto, Serie 7d, Zona Focal, Forense & SOS)",
+      "Filtros Avanzados",
+      "Registro Prospectivo (Umbral ≥ 6.0 / Crítico, Todos, Bitácora Δ)",
+      "Tabla de Datos"
+    ],
+    "controles_globo": [
+      "Zoom (+ / -)",
+      "Reinicio de cámara",
+      "Alternar rotación automática",
+      "Geolocalización del usuario"
+    ],
+    "funciones_adicionales": [
+      "Cambio de fuente de datos (En Vivo / Firebase)",
+      "Selector de idioma OmniKernel (ES / EN / JA)",
+      "Alternancia de tema claro/oscuro",
+      "Alarma de prueba y botón SOS",
+      "Exportación de reporte visual en PDF y snapshot técnico en JSON"
+    ]
+  }
+}

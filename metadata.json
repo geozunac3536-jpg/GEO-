@@ -1,0 +1,6 @@
+{
+  "name": "GeoSigma",
+  "description": "Global Tectonic Activity Monitor providing real-time seismic insights and risk assessment.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": []
+}
