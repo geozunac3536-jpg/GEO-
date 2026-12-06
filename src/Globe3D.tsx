@@ -68,7 +68,7 @@ interface Globe3DProps {
   /** Celdas del campo de fragilidad (no basales) a iluminar con radio RADIO_KM. */
   fragilityCells?: FragilityCell[];
   /** Ventanas de fragilidad tectónica: borde de la celda de 5°. */
-  ventanas?: { latMin: number; latMax: number; lonMin: number; lonMax: number; abierta: boolean }[];
+  ventanas?: { latMin: number; latMax: number; lonMin: number; lonMax: number; estado: 'abierta' | 'freno' | 'vp' }[];
   selectedZone: Region | null;
   userLoc: [number, number] | null;
   isDark: boolean;
@@ -541,7 +541,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     const fresnelMat = new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: new THREE.Color(isDarkRef.current ? 0x38bdf8 : 0x0284c7) },
-        uOpacity: { value: isDarkRef.current ? 0.42 : 0.24 }
+        uOpacity: { value: isDarkRef.current ? 0.55 : 0.3 }
       },
       vertexShader: `
         varying vec3 vNormal;
@@ -588,7 +588,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     const coastMat = new THREE.LineBasicMaterial({
       color: isDarkRef.current ? 0x7dd3fc : 0x1e293b,
       transparent: true,
-      opacity: isDarkRef.current ? 0.48 : 0.48,
+      opacity: isDarkRef.current ? 0.72 : 0.62,
       depthWrite: false
     });
     const coastMesh = new THREE.LineSegments(coastGeometry, coastMat);
@@ -598,7 +598,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     const borderMat = new THREE.LineBasicMaterial({
       color: isDarkRef.current ? 0x38bdf8 : 0x475569,
       transparent: true,
-      opacity: isDarkRef.current ? 0.28 : 0.34,
+      opacity: isDarkRef.current ? 0.34 : 0.38,
       depthWrite: false
     });
     const borderMesh = new THREE.LineSegments(bordersGeometry, borderMat);
@@ -609,21 +609,21 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     const faultGeoms = buildFaultGeometries();
     const faultMats: Record<FaultType, THREE.LineBasicMaterial> = {
       subduction: new THREE.LineBasicMaterial({
-        color: 0xf43f5e,
+        color: 0xc0607a,
         transparent: true,
-        opacity: 0.90,
+        opacity: 0.38,
         depthWrite: false
       }),
       divergent: new THREE.LineBasicMaterial({
-        color: 0x06b6d4,
+        color: 0x4aa3b5,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.32,
         depthWrite: false
       }),
       transform: new THREE.LineBasicMaterial({
-        color: 0xf59e0b,
+        color: 0xb8925a,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.34,
         depthWrite: false
       })
     };
@@ -640,9 +640,9 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
       OMNIKERNEL_CONFIG.ZONA_FOCAL_RADIO_KM
     );
     const focalRingMat = new THREE.LineBasicMaterial({
-      color: 0xf59e0b,
+      color: 0xd9a441,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.55,
       depthWrite: false
     });
     const focalRingLines = new THREE.LineSegments(focalRingGeom, focalRingMat);
@@ -968,9 +968,9 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     s.fresnelMat.uniforms.uColor.value.setHex(isDark ? 0x38bdf8 : 0x0284c7);
     s.fresnelMat.uniforms.uOpacity.value = isDark ? 0.42 : 0.24;
     s.coastMat.color.setHex(isDark ? 0x7dd3fc : 0x1e293b);
-    s.coastMat.opacity = isDark ? 0.50 : 0.48;
+    s.coastMat.opacity = isDark ? 0.72 : 0.62;
     s.borderMat.color.setHex(isDark ? 0x38bdf8 : 0x475569);
-    s.borderMat.opacity = isDark ? 0.28 : 0.34;
+    s.borderMat.opacity = isDark ? 0.34 : 0.38;
     s.graticuleMat.color.setHex(isDark ? 0x38bdf8 : 0x64748b);
     s.graticuleMat.opacity = isDark ? 0.10 : 0.12;
   }, [isDark]);
@@ -1185,16 +1185,40 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
       for (let i = 0; i < borde.length - 1; i++) {
         pts.push(latLngToVector3(borde[i][0], borde[i][1], 1.013), latLngToVector3(borde[i + 1][0], borde[i + 1][1], 1.013));
       }
+      const est = {
+        abierta: { color: 0x5b8cff, borde: 1.0, relleno: 0.3, orden: 9 },
+        freno: { color: 0x9fb0c8, borde: 0.55, relleno: 0.08, orden: 8 },
+        vp: { color: 0x2bb3a3, borde: 0.4, relleno: 0.05, orden: 7 }
+      }[v.estado];
       const geom = new THREE.BufferGeometry().setFromPoints(pts);
-      const mat = new THREE.LineBasicMaterial({
-        color: v.abierta ? 0x5b8cff : 0x8a96a8,
+      const mat = new THREE.LineBasicMaterial({ color: est.color, transparent: true, opacity: est.borde, depthWrite: false });
+      const line = new THREE.LineSegments(geom, mat);
+      line.renderOrder = est.orden;
+      s.ventanasGroup.add(line);
+      // relleno de la celda: malla sobre la esfera, sin centroide
+      const N = 10;
+      const verts: number[] = [];
+      const P = (a: number, b: number) =>
+        latLngToVector3(v.latMin + ((v.latMax - v.latMin) * a) / N, v.lonMin + ((v.lonMax - v.lonMin) * b) / N, 1.0125);
+      for (let a = 0; a < N; a++) {
+        for (let b = 0; b < N; b++) {
+          const p00 = P(a, b), p01 = P(a, b + 1), p10 = P(a + 1, b), p11 = P(a + 1, b + 1);
+          verts.push(p00.x, p00.y, p00.z, p10.x, p10.y, p10.z, p11.x, p11.y, p11.z);
+          verts.push(p00.x, p00.y, p00.z, p11.x, p11.y, p11.z, p01.x, p01.y, p01.z);
+        }
+      }
+      const fg = new THREE.BufferGeometry();
+      fg.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      const fm = new THREE.MeshBasicMaterial({
+        color: est.color,
         transparent: true,
-        opacity: v.abierta ? 0.95 : 0.35,
+        opacity: est.relleno,
+        side: THREE.DoubleSide,
         depthWrite: false
       });
-      const line = new THREE.LineSegments(geom, mat);
-      line.renderOrder = 8;
-      s.ventanasGroup.add(line);
+      const fill = new THREE.Mesh(fg, fm);
+      fill.renderOrder = est.orden - 1;
+      s.ventanasGroup.add(fill);
     });
   }, [ventanas]);
 
