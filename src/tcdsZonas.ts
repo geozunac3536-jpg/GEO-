@@ -1,6 +1,7 @@
 // =====================================================================
 // Serie temporal USGS por zona · LBCU · determinista
-// Fuentes: USGS 2.5_month y 2.5_week (GeoJSON y CSV) + QuakeML FDSN 30 días.
+// Fuentes: serie de arranque de 90 días (serie_usgs.json, renovada a diario) +
+// USGS 2.5_month y 2.5_week (GeoJSON y CSV) + QuakeML FDSN 30 días en cada refresco.
 // Se conservan todos los registros de todas las fuentes, cada uno con sus
 // propios valores (no se descarta ningún duplicado). Se recalcula en cada refresco.
 //
@@ -51,13 +52,13 @@ export interface MarcadorZona {
 
 export interface ResultadoZonas {
   actualizadoMs: number;
-  fuentes: Record<string, number | 'sin respuesta'>;
+  fuentes: Record<string, number | string>;
   eventos: number;
   zonasConNodos: number;
   marcadores: MarcadorZona[];
 }
 
-export const REGLA = { MAG_LIBERACION: 4.5, NODOS_MARCADOR: 3, PASO_MAG: 0.1 } as const;
+export const REGLA = { MAG_LIBERACION: 4.5, NODOS_MARCADOR: 3, PASO_MAG: 0.1, REGISTRO_DIAS: 90 } as const;
 
 const FEED = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/';
 
@@ -153,7 +154,24 @@ export async function fetchUsgsUnion(nowMs = Date.now()): Promise<{ eventos: Usg
       fromQuakeML
     ]
   ];
-  const texts = await Promise.all(tasks.map(([, url]) => getText(url)));
+  const [texts, serieTxt] = await Promise.all([
+    Promise.all(tasks.map(([, url]) => getText(url))),
+    getText(`./serie_usgs.json?v=${nowMs}`)
+  ]);
+  if (serieTxt) {
+    try {
+      const sj = JSON.parse(serieTxt);
+      for (const r of sj.filas as [string, string, number, number, number, number, string][]) {
+        todos.push({ id: r[0], fuente: r[1], tMs: r[2], mag: r[3], lat: r[4], lon: r[5], place: r[6] });
+      }
+      Object.assign(fuentes, sj.fuentes);
+      fuentes['Serie 90 d · generada'] = sj.generadoUtc;
+    } catch {
+      fuentes['Serie 90 d'] = 'sin respuesta';
+    }
+  } else {
+    fuentes['Serie 90 d'] = 'sin respuesta';
+  }
   tasks.forEach(([name, , parse], i) => {
     const t = texts[i];
     if (!t) {
@@ -166,7 +184,10 @@ export async function fetchUsgsUnion(nowMs = Date.now()): Promise<{ eventos: Usg
       fuentes[name] = 'sin respuesta';
     }
   });
-  const eventos = todos.filter((e) => Number.isFinite(e.tMs) && Number.isFinite(e.lat) && Number.isFinite(e.lon));
+  const limite = nowMs - REGLA.REGISTRO_DIAS * 86400000;
+  const eventos = todos.filter(
+    (e) => Number.isFinite(e.tMs) && e.tMs >= limite && Number.isFinite(e.lat) && Number.isFinite(e.lon)
+  );
   eventos.sort((a, b) => a.tMs - b.tMs || a.fuente.localeCompare(b.fuente));
   return { eventos, fuentes };
 }
