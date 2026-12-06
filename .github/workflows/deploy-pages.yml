@@ -39,6 +39,10 @@ jobs:
         continue-on-error: true
         run: node scripts/build-serie.mjs
 
+      - name: Registro de clima espacial y efemérides (90 días, solo registro)
+        continue-on-error: true
+        run: node scripts/build-clima.mjs
+
       - name: Build PWA bundle
         env:
           VITE_APP_VERSION: 1.0.${{ github.run_number }}

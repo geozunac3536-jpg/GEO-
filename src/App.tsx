@@ -1838,6 +1838,7 @@ export default function App() {
             >
               <TcdsPanel onClose={() => setIsProspectiveOpen(false)} zonas={zonasTcds.res}
                 cargando={zonasTcds.cargando}
+                clima={zonasTcds.clima}
                 onLocate={(lat, lon) => globeRef.current?.flyTo(lat, lon, 1.95)}
               />
             </motion.aside>
