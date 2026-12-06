@@ -1,11 +1,13 @@
 // =====================================================================
 // Serie temporal USGS por zona · LBCU · determinista
 // Fuentes: USGS 2.5_month y 2.5_week (GeoJSON y CSV) + QuakeML FDSN 30 días.
-// Unión sin duplicados por id de evento. Se recalcula en cada refresco.
+// Se conservan todos los registros de todas las fuentes, cada uno con sus
+// propios valores (no se descarta ningún duplicado). Se recalcula en cada refresco.
 //
 // Reglas (sin promedios, ventanas móviles, probabilidades ni ajustes):
 //   zona      celda de 5°×5°: lat ∈ [5k−2.5, 5k+2.5), lon ∈ [5j−2.5, 5j+2.5)
-//   nodo n    cada sismo de la zona, en orden de tiempo
+//   nodo n    cada instante con registros en la zona; todos los registros de ese
+//             instante (todas las fuentes) entran al nodo
 //   Σn        1 − H_norm de las magnitudes (pasos de 0.1) acumuladas desde la
 //             última liberación de la zona; H_norm = −Σ p ln p / ln V, V > 1
 //   τCn       Σn − Σn−1  (tC = dΣ/dt)
@@ -17,6 +19,7 @@
 
 export interface UsgsEvent {
   id: string;
+  fuente: string;
   tMs: number;
   mag: number;
   lat: number;
@@ -26,6 +29,7 @@ export interface UsgsEvent {
 
 export interface NodoZona {
   tMs: number;
+  fuente: string;
   mag: number;
   sigma: number | null;
   tauC: number | null;
@@ -66,7 +70,7 @@ async function getText(url: string): Promise<string | null> {
   }
 }
 
-function fromGeoJSON(txt: string, out: Map<string, UsgsEvent>): number {
+function fromGeoJSON(txt: string, out: UsgsEvent[], fuente: string): number {
   const j = JSON.parse(txt);
   let n = 0;
   for (const f of j.features || []) {
@@ -74,7 +78,7 @@ function fromGeoJSON(txt: string, out: Map<string, UsgsEvent>): number {
     const c = f.geometry?.coordinates || [];
     if (typeof p.mag !== 'number' || c.length < 2) continue;
     n++;
-    if (!out.has(f.id)) out.set(f.id, { id: f.id, tMs: p.time, mag: p.mag, lat: c[1], lon: c[0], place: p.place || '' });
+    out.push({ id: f.id, fuente, tMs: p.time, mag: p.mag, lat: c[1], lon: c[0], place: p.place || '' });
   }
   return n;
 }
@@ -94,7 +98,7 @@ function splitCsvLine(line: string): string[] {
   return out;
 }
 
-function fromCSV(txt: string, out: Map<string, UsgsEvent>): number {
+function fromCSV(txt: string, out: UsgsEvent[], fuente: string): number {
   const lines = txt.trim().split('\n');
   const h = splitCsvLine(lines[0]);
   const ix = (k: string) => h.indexOf(k);
@@ -105,14 +109,12 @@ function fromCSV(txt: string, out: Map<string, UsgsEvent>): number {
     const mag = parseFloat(c[im]);
     if (!Number.isFinite(mag)) continue;
     n++;
-    const id = c[iid];
-    if (!out.has(id))
-      out.set(id, { id, tMs: Date.parse(c[it]), mag, lat: parseFloat(c[ila]), lon: parseFloat(c[ilo]), place: c[ipl] || '' });
+    out.push({ id: c[iid], fuente, tMs: Date.parse(c[it]), mag, lat: parseFloat(c[ila]), lon: parseFloat(c[ilo]), place: c[ipl] || '' });
   }
   return n;
 }
 
-function fromQuakeML(txt: string, out: Map<string, UsgsEvent>): number {
+function fromQuakeML(txt: string, out: UsgsEvent[], fuente: string): number {
   const doc = new DOMParser().parseFromString(txt, 'application/xml');
   const evs = Array.from(doc.getElementsByTagName('event'));
   let n = 0;
@@ -123,10 +125,9 @@ function fromQuakeML(txt: string, out: Map<string, UsgsEvent>): number {
     const mag = parseFloat(val('mag'));
     if (!m || !Number.isFinite(mag)) continue;
     n++;
-    const id = m[1];
-    if (!out.has(id))
-      out.set(id, {
-        id,
+    out.push({
+        id: m[1],
+        fuente,
         tMs: Date.parse(val('time')),
         mag,
         lat: parseFloat(val('latitude')),
@@ -140,8 +141,8 @@ function fromQuakeML(txt: string, out: Map<string, UsgsEvent>): number {
 export async function fetchUsgsUnion(nowMs = Date.now()): Promise<{ eventos: UsgsEvent[]; fuentes: ResultadoZonas['fuentes'] }> {
   const start = new Date(nowMs - 30 * 86400000).toISOString().slice(0, 10);
   const fuentes: ResultadoZonas['fuentes'] = {};
-  const map = new Map<string, UsgsEvent>();
-  const tasks: [string, string, (t: string, o: Map<string, UsgsEvent>) => number][] = [
+  const todos: UsgsEvent[] = [];
+  const tasks: [string, string, (t: string, o: UsgsEvent[], f: string) => number][] = [
     ['GeoJSON 30 d', FEED + '2.5_month.geojson', fromGeoJSON],
     ['GeoJSON 7 d', FEED + '2.5_week.geojson', fromGeoJSON],
     ['CSV 30 d', FEED + '2.5_month.csv', fromCSV],
@@ -160,13 +161,13 @@ export async function fetchUsgsUnion(nowMs = Date.now()): Promise<{ eventos: Usg
       return;
     }
     try {
-      fuentes[name] = parse(t, map);
+      fuentes[name] = parse(t, todos, name);
     } catch {
       fuentes[name] = 'sin respuesta';
     }
   });
-  const eventos = Array.from(map.values()).filter((e) => Number.isFinite(e.tMs) && Number.isFinite(e.lat) && Number.isFinite(e.lon));
-  eventos.sort((a, b) => a.tMs - b.tMs);
+  const eventos = todos.filter((e) => Number.isFinite(e.tMs) && Number.isFinite(e.lat) && Number.isFinite(e.lon));
+  eventos.sort((a, b) => a.tMs - b.tMs || a.fuente.localeCompare(b.fuente));
   return { eventos, fuentes };
 }
 
@@ -205,14 +206,24 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
     let caida: NodoZona[] = [];
     let abierto: MarcadorZona | null = null;
 
-    for (let i = 0; i < evs.length; i++) {
-      const e = evs[i];
-      const key = Math.round(e.mag / REGLA.PASO_MAG);
-      acc.set(key, (acc.get(key) || 0) + 1);
-      total++;
+    // Un nodo = un instante. Todos los registros con el mismo tiempo (de cualquier
+    // fuente) entran juntos al mismo nodo: entre ellos dt = 0, y τC = dΣ/dt solo
+    // existe entre instantes distintos. Ningún registro se descarta.
+    for (let i = 0; i < evs.length; ) {
+      let j = i;
+      while (j < evs.length && evs[j].tMs === evs[i].tMs) j++;
+      const grupo = evs.slice(i, j);
+      i = j;
+      for (const g of grupo) {
+        const key = Math.round(g.mag / REGLA.PASO_MAG);
+        acc.set(key, (acc.get(key) || 0) + 1);
+        total++;
+      }
+      const e = grupo.reduce((a, b) => (b.mag > a.mag ? b : a));
+      const fuentesNodo = Array.from(new Set(grupo.map((g) => g.fuente))).join(' + ');
       const s = sigmaDe(acc, total);
       const tau = s !== null && sPrev !== null ? s - sPrev : null;
-      const nodo: NodoZona = { tMs: e.tMs, mag: e.mag, sigma: s, tauC: tau };
+      const nodo: NodoZona = { tMs: e.tMs, fuente: `${grupo.length} reg. · ${fuentesNodo}`, mag: e.mag, sigma: s, tauC: tau };
 
       if (tau !== null && tau > 0) {
         caida.push(nodo);

@@ -65,7 +65,7 @@ const Marcador: React.FC<{ m: MarcadorZona; nowMs: number }> = ({ m, nowMs }) =>
         <div className="font-mono text-[10px] text-[var(--text-dim)] mt-1 space-y-0.5">
           {m.nodos.map((n, i) => (
             <div key={i}>
-              {utc(n.tMs)} · M {n.mag.toFixed(1)} · Σ {f6(n.sigma)} · τC {f6(n.tauC)}
+              {utc(n.tMs)} · {n.fuente} · M {n.mag.toFixed(1)} · Σ {f6(n.sigma)} · τC {f6(n.tauC)}
             </div>
           ))}
         </div>
@@ -81,7 +81,7 @@ export function ZonasTcds({ res, cargando }: { res: ResultadoZonas | null; carga
   return (
     <div>
       <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] bg-[var(--panel-muted)]">
-        Zonas · serie USGS 30 d / 7 d · M ≥ 2.5
+        Zonas · serie USGS 30 d / 7 d · M ≥ 2.5 · GeoJSON + CSV + QuakeML
       </div>
       <div className="px-3 py-2 border-b border-[var(--border)] font-mono text-[10px] text-[var(--text-dim)] space-y-0.5">
         <div>Σn = 1 − H_norm (magnitudes desde la última liberación) · τCn = Σn − Σn−1</div>
@@ -91,7 +91,7 @@ export function ZonasTcds({ res, cargando }: { res: ResultadoZonas | null; carga
         {res ? (
           <>
             <div>
-              Actualizado {utc(res.actualizadoMs)} · {res.eventos} eventos únicos · {res.zonasConNodos} zonas · refresco 15 min
+              Actualizado {utc(res.actualizadoMs)} · {res.eventos} registros (todas las fuentes, sin descartar) · {res.zonasConNodos} zonas · refresco 15 min
             </div>
             <div>
               {Object.entries(res.fuentes)
