@@ -1,0 +1,187 @@
+{
+  "protocolo": "GeoSigma TCDS · OmniKernel Unified — Protocolo Matemático Prospectivo",
+  "version": "2.0.0",
+  "actualizado_utc": "2026-12-06T01:44:27Z",
+  "modelo_cientifico": {
+    "nombre": "Teoría Cromodinámica Sincrónica (TCDS)",
+    "autor": "Genaro Carrasco Ozuna",
+    "orcid": "0009-0005-6358-9910",
+    "doi": "10.5281/zenodo.18712553"
+  },
+  "modulos_codigo": [
+    "src/omnikernel.ts",
+    "src/fragilidad.ts",
+    "src/App.tsx",
+    "src/Globe3D.tsx"
+  ],
+  "paso_1_fuentes_de_datos": {
+    "usgs_sismico": {
+      "ciclo_global_30d_cada_24h": {
+        "alcance_dias": 30,
+        "renovacion_horas": 24,
+        "prioridad_consolidacion": ["QuakeML", "Atom_XML", "CSV"],
+        "endpoints": {
+          "csv": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_month.csv",
+          "quakeml": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=quakeml&starttime=<t-30d>&endtime=<now>&minmagnitude=4.5&orderby=time&limit=2500",
+          "atom_xml": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_month.atom"
+        }
+      },
+      "ciclo_intradiario_cada_30m": {
+        "intervalo_minutos": 30,
+        "endpoint": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson",
+        "uso_pool": {
+          "calculo_global_tcds_y_bvalue": "Pool consolidado 30 días + all_day.geojson (M >= 2.5 para b-value, M >= 4.5 para top zonas)",
+          "mapa_e_historico_izquierdo": "all_day.geojson (24h completas) + eventos M >= 2.5 de últimos 7 días"
+        }
+      }
+    },
+    "noaa_swpc_clima_espacial": {
+      "endpoints": {
+        "kp_1m": "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json",
+        "dst_1h": "https://services.swpc.noaa.gov/json/geospace/geospace_dst_1_hour.json",
+        "solar_wind_1m": "https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json",
+        "imf_mag_1m": "https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json"
+      },
+      "respaldo_offline": {
+        "G_ext": 0.15
+      }
+    },
+    "efemerides_astronomicas": {
+      "epoca_referencia": "J2000 (2000-01-01T12:00:00Z)",
+      "periodos_dias": {
+        "sinodico_lunar": 29.53059,
+        "anomalistico_lunar": 27.5545,
+        "orbital_solar": 365.25
+      }
+    },
+    "firebase_rtdb": {
+      "endpoint": "https://geozigma-964d1-default-rtdb.firebaseio.com/omnikernel_status.json",
+      "nota": "Fuente remota alternativa; la cola forward de preregistros y matches solo opera en modo live."
+    }
+  },
+  "paso_2_forzamiento_externo": {
+    "g_ext": {
+      "componentes": {
+        "c_Kp": { "formula": "min(1, Kp / 9)", "peso": 0.50, "muestras": "media 3 últimas" },
+        "c_Dst": { "formula": "min(1, |Dst| / 150)", "peso": 0.35, "muestras": "media 3 últimas" },
+        "c_Psw": { "formula": "min(1, P_sw / 25)", "presion_nPa": "n_p * v_p^2 * 1.67e-6", "peso": 0.15, "muestras": "media 5 últimas activas" }
+      },
+      "formula": "G_ext = max(0.05, sum(w_i * c_i) / sum(w_i))"
+    },
+    "a_vec": {
+      "componentes": {
+        "sf": "sqrt(max(0, 1 - |cos(fase)|))",
+        "sd": "1 - 0.5 * (1 - cos(anom))",
+        "ss": "0.5 * (1 + cos(elon))"
+      },
+      "formula": "A_vec = 0.45 * sf + 0.25 * sd + 0.30 * ss",
+      "condicion_syzygy": "fase_deg < 15 || fase_deg > 345 || (fase_deg > 165 && fase_deg < 195)"
+    }
+  },
+  "paso_3_ubicacion_y_tensor_cortical": {
+    "agrupacion_regional": {
+      "clave": "Region extraida de properties.place (subcadena posterior a ' of ')",
+      "coordenadas_region": "Latitud y longitud del evento de mayor magnitud (desempate: mas reciente)",
+      "distancia_focal_km": "Haversine respecto a 18.85°N, -97.10°W (radio focal 300 km)"
+    },
+    "grilla_prospectiva": {
+      "resolucion_grados": "5° x 5°",
+      "cuantizacion": {
+        "qlat": "round(lat / 5) * 5",
+        "qlng": "round(lng / 5) * 5"
+      },
+      "agregacion_fragilidad": "Criterio conservador por celda: psi_celda = max(psi), b_celda = min(b)"
+    },
+    "parametros_regionales": {
+      "b_local_aki_utsu": {
+        "condicion_minima": "n >= 5 (si n < 5, b_local = 1.0)",
+        "formula": "clamp(0.2, 2.5, log10(e) / (mean_mag - (4.5 - 0.05)))",
+        "b_global_30d": "n >= 15 con M >= 2.5 => clamp(0.2, 2.5, log10(e) / (mean_mag - (2.5 - 0.05)))"
+      },
+      "atenuacion_H_local": "min(1.0, max(0.05, b_local))",
+      "psi_local": "(G_ext * (1 + A_vec)) / (H_l + 1e-4)",
+      "score_tcds": {
+        "rango": [1, 10],
+        "formula": "clamp(1, 10, 1.15 * mag_max + B_prof + B_enjambre + B_tsunami)",
+        "bonos": {
+          "B_prof": "1.2 si (prof_media < 15 km && mag_max >= 4.5); 0.5 si (prof_media < 35 km); 0 resto",
+          "B_enjambre": "min(1.5, 0.9 * log10(n_eventos + 1))",
+          "B_tsunami": "1.5 si tsunami === 1; 0 resto"
+        }
+      }
+    }
+  },
+  "paso_4_calculo_prospectivo_tiempo_y_magnitud": {
+    "umbral_activacion_preregistro": "tier >= 3: mag_max >= 6.0 || score_tcds >= 8.0 || estado in ['Crítico','NUCLEACIÓN'] || (mag_max >= 5.0 && prof_media < 10)",
+    "fragilidad_local_vft": {
+      "psi_vft": "1 / (1 + exp(-0.8 * (psi_local - 3.0)))",
+      "vft_local": "clamp(0.02, 0.999, 0.55 * psi_vft + 0.45 * ((score_tcds - 1) / 9))"
+    },
+    "energia_y_tasa": {
+      "energia_joules": "sum(10^(4.8 + 1.5 * mag_i))",
+      "tasa_ev_por_hora": "n_eventos / max(1, (t_max - t_min) / 3600000)"
+    },
+    "horizonte_temporal_minuto_cero": {
+      "ancla_t0": "latest_timestamp_utc de la region",
+      "tabla_horas_base_e_incertidumbre": [
+        { "condicion": "score >= 9.5 || mag_max >= 7.0", "base_horas": "max(2, (10 - min(10, score)) * 8 + 2)", "incertidumbre_horas": 3 },
+        { "condicion": "score >= 8.0 || mag_max >= 6.0 || estado Crítico/NUCLEACIÓN", "base_horas": "8 + max(0, 9.5 - score) * 10", "incertidumbre_horas": 6 },
+        { "condicion": "score >= 5.5 || mag_max >= 4.5 || estado Observación/DISIPACIÓN", "base_horas": "26 + max(0, 8.0 - score) * 26", "incertidumbre_horas": 18 },
+        { "condicion": "Nivel I Basal", "base_horas": "120 + max(0, 5.5 - score) * 60", "incertidumbre_horas": 48 }
+      ],
+      "factores_estres": {
+        "b_factor": "0.72 si b_local < 0.7; 0.88 si b_local < 0.9; 1.0 resto",
+        "depth_factor": "0.80 si (prof < 15 && mag_max >= 4.5); 0.92 si prof < 35; 1.0 resto",
+        "rate_factor": "0.75 si rate >= 1.0 ev/h; 0.88 si rate >= 0.25 ev/h; 1.0 resto",
+        "stress_factor": "max(0.55, b_factor * depth_factor * rate_factor)"
+      },
+      "horizon_hours": "max(1, round(base_horas * stress_factor))",
+      "minuto_cero_utc": "t0 + horizon_hours (si ya vencio respecto a now, recalcula now + horizon_hours)",
+      "cierre_ventana_match_ms": "minutoCeroMs + (uncertaintyHours + 24) * 3600000"
+    },
+    "magnitud_proyectada": {
+      "delta_m": "0.5 si vft_local >= 0.70; 0.4 si vft_local >= 0.45; 0.3 resto",
+      "b_boost": "0.3 si b_local < 0.7; 0 resto",
+      "rango_proyectado_mw": "[max(2.0, mag_max - 0.3), min(9.2, mag_max + delta_m + b_boost)]",
+      "mag_min_match_mw": "max(2.5, round((mag_max - 0.5) * 10) / 10)"
+    }
+  },
+  "paso_5_protocolo_forward_match_fragilidad_y_certeza": {
+    "criterio_match_estricto": {
+      "orden_ejecucion": "1) Evaluar preregistros previos -> 2) Avanzar campo de fragilidad -> 3) Abrir nuevos preregistros",
+      "condiciones_simultaneas": [
+        "t_evento > preregistroMs && t_evento > anchorMs",
+        "t_evento <= windowEndMs",
+        "mag_evento >= magMinMatch",
+        "haversineKm(ev.lat, ev.lng, entry.lat, entry.lng) <= 350 km (FRAGILIDAD_CONFIG.RADIO_KM)"
+      ],
+      "desempate": "Mayor magnitud; si empata, evento mas reciente",
+      "no_sobrescritura": "No reemplaza preregistros activos en espera ni con el mismo anchorMs",
+      "capacidad_bitacora": 2000
+    },
+    "campo_de_fragilidad": {
+      "reloj_de_ciclo": "Avanza solo cuando cambia usgsCycleId (timestamp del sismo mas reciente en USGS)",
+      "umbral_liberacion_mw": 4.5,
+      "ciclos_irreversible": 3,
+      "estados_celda": {
+        "irreversible": "racha >= 3 ciclos seguidos acumulando y b < 0.7",
+        "acumulando": "psi >= 3.5 (PSI_NUCLEACION) sin liberacion >= 4.5 Mw y psi >= psi_prev",
+        "disipando": "Celda venia activa o hubo liberacion >= 4.5 Mw o psi < psi_prev (marca retiredIso sin borrar FP)",
+        "basal": "Resto"
+      }
+    },
+    "evaluacion_estadistica_e_integridad": {
+      "probabilidad_base_p0": {
+        "formula": "p0 = 1 - exp(-lambda_dia * (windowMs / 86400000))",
+        "lambda_dia": "Eventos en catalogo con mag >= magMinMatch a <= 350 km / dias_catalogo"
+      },
+      "sello_integridad": "FNV-1a 32 bits (sealOf) sobre qKey, preregistroIso, minutoCeroIso, windowEndMs, magMinMatch, psi, b, vft, radioKm",
+      "metricas_certeza": {
+        "vp": "Preregistros con match confirmado",
+        "fp": "Ventanas cerradas (now > windowEndMs) sin match",
+        "tasa_acierto": "vp / (vp + fp)",
+        "ganancia_sobre_azar": "tasa_acierto / p0_medio"
+      }
+    }
+  }
+}
