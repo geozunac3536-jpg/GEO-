@@ -36,11 +36,13 @@ const Fila: React.FC<{ r: Row }> = ({ r }) => {
 export function TcdsPanel({
   onClose,
   zonas,
-  cargando
+  cargando,
+  onLocate
 }: {
   onClose: () => void;
   zonas: ResultadoZonas | null;
   cargando: boolean;
+  onLocate?: (lat: number, lon: number) => void;
 }) {
   const [hIn, setHIn] = useState('69.8');
   const [zIn, setZIn] = useState('1.5');
@@ -156,7 +158,7 @@ export function TcdsPanel({
         </button>
       </div>
       <div className="overflow-y-auto flex-1">
-        <ZonasTcds res={zonas} cargando={cargando} />
+        <ZonasTcds res={zonas} cargando={cargando} onLocate={onLocate} />
         <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] bg-[var(--panel-muted)]">LBCU · despejes</div>
         <div className="px-3 py-2 grid grid-cols-3 gap-2 border-b border-[var(--border)]">
           {([['Q', qIn, setQIn], ['Σ', sIn, setSIn], ['φ', fIn, setFIn]] as const).map(([lbl, v, set]) => (

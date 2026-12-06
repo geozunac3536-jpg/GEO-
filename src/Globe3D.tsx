@@ -67,6 +67,8 @@ interface Globe3DProps {
   prospectiveQuadrants?: ProspectiveQuadrantMarker[];
   /** Celdas del campo de fragilidad (no basales) a iluminar con radio RADIO_KM. */
   fragilityCells?: FragilityCell[];
+  /** Ventanas de fragilidad tectónica: borde de la celda de 5°. */
+  ventanas?: { latMin: number; latMax: number; lonMin: number; lonMax: number; abierta: boolean }[];
   selectedZone: Region | null;
   userLoc: [number, number] | null;
   isDark: boolean;
@@ -325,6 +327,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     zones,
     prospectiveQuadrants = [],
     fragilityCells = [],
+    ventanas = [],
     selectedZone,
     userLoc,
     isDark,
@@ -374,6 +377,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     markersGroup: THREE.Group;
     prospectiveGroup: THREE.Group;
     fragilityGroup: THREE.Group;
+    ventanasGroup: THREE.Group;
     userGroup: THREE.Group;
     selectionRing: THREE.Mesh;
     focalBeaconHit: THREE.Mesh;
@@ -685,6 +689,8 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
     scene.add(prospectiveGroup);
     const fragilityGroup = new THREE.Group();
     scene.add(fragilityGroup);
+    const ventanasGroup = new THREE.Group();
+    scene.add(ventanasGroup);
     const userGroup = new THREE.Group();
     scene.add(userGroup);
 
@@ -706,6 +712,7 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
       markersGroup,
       prospectiveGroup,
       fragilityGroup,
+      ventanasGroup,
       userGroup,
       selectionRing,
       focalBeaconHit,
@@ -1156,6 +1163,40 @@ export const Globe3D = forwardRef<Globe3DHandle, Globe3DProps>(function Globe3D(
       s.fragilityGroup.add(cap, ring);
     });
   }, [fragilityCells]);
+
+  // --- Ventanas de fragilidad tectónica: borde de la celda (sin relleno, sin pulso) ---
+  useEffect(() => {
+    const s = sceneObjsRef.current;
+    if (!s) return;
+    s.ventanasGroup.children.forEach((child) => {
+      const m = child as THREE.LineSegments;
+      m.geometry?.dispose();
+      (m.material as THREE.Material)?.dispose();
+    });
+    s.ventanasGroup.clear();
+    const PASOS = 20;
+    ventanas.forEach((v) => {
+      const pts: THREE.Vector3[] = [];
+      const borde: [number, number][] = [];
+      for (let i = 0; i <= PASOS; i++) borde.push([v.latMin, v.lonMin + ((v.lonMax - v.lonMin) * i) / PASOS]);
+      for (let i = 1; i <= PASOS; i++) borde.push([v.latMin + ((v.latMax - v.latMin) * i) / PASOS, v.lonMax]);
+      for (let i = 1; i <= PASOS; i++) borde.push([v.latMax, v.lonMax - ((v.lonMax - v.lonMin) * i) / PASOS]);
+      for (let i = 1; i <= PASOS; i++) borde.push([v.latMax - ((v.latMax - v.latMin) * i) / PASOS, v.lonMin]);
+      for (let i = 0; i < borde.length - 1; i++) {
+        pts.push(latLngToVector3(borde[i][0], borde[i][1], 1.013), latLngToVector3(borde[i + 1][0], borde[i + 1][1], 1.013));
+      }
+      const geom = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = new THREE.LineBasicMaterial({
+        color: v.abierta ? 0x5b8cff : 0x8a96a8,
+        transparent: true,
+        opacity: v.abierta ? 0.95 : 0.35,
+        depthWrite: false
+      });
+      const line = new THREE.LineSegments(geom, mat);
+      line.renderOrder = 8;
+      s.ventanasGroup.add(line);
+    });
+  }, [ventanas]);
 
   // --- Halo de Zona Seleccionada ---
   useEffect(() => {

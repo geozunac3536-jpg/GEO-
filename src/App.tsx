@@ -397,6 +397,13 @@ export default function App() {
   const [isTableOpen, setIsTableOpen] = useState(false);
   const [isProspectiveOpen, setIsProspectiveOpen] = useState(false);
   const zonasTcds = useZonasTcds();
+  const ventanasGlobo = useMemo(
+    () =>
+      (zonasTcds.res?.marcadores ?? [])
+        .filter((m) => !m.liberacionPosterior)
+        .map((m) => ({ latMin: m.latMin, latMax: m.latMax, lonMin: m.lonMin, lonMax: m.lonMax, abierta: m.enCurso })),
+    [zonasTcds.res]
+  );
   const [prospectiveTab, setProspectiveTab] = useState<'critical' | 'all' | 'log'>('critical');
 
   // --- Registro Matemático Prospectivo (Observacional, NO interviene en alarmas) ---
@@ -1575,6 +1582,7 @@ export default function App() {
           zones={filteredData}
           prospectiveQuadrants={[]}
           fragilityCells={[]}
+          ventanas={ventanasGlobo}
           selectedZone={selectedZone}
           userLoc={userLoc}
           isDark={isDark}
@@ -1715,9 +1723,9 @@ export default function App() {
               <span className={`w-2 h-2 rotate-45 shrink-0 ${isProspectiveOpen ? 'bg-cyan-300' : 'bg-sky-400 shadow-[0_0_6px_#38bdf8]'}`} />
               <CalendarClock className="w-3.5 h-3.5 text-sky-500" />
               <span>TCDS</span>
-              {(zonasTcds.res?.marcadores.filter((m) => m.enCurso).length ?? 0) > 0 && (
+              {(zonasTcds.res?.marcadores.filter((m) => m.enCurso && !m.liberacionPosterior).length ?? 0) > 0 && (
                 <span className="font-mono tabular-nums text-[11px]">
-                  ({zonasTcds.res?.marcadores.filter((m) => m.enCurso).length})
+                  ({zonasTcds.res?.marcadores.filter((m) => m.enCurso && !m.liberacionPosterior).length})
                 </span>
               )}
             </button>
@@ -1828,7 +1836,10 @@ export default function App() {
               transition={{ duration: 0.2 }}
               className="absolute top-[56px] right-3 bottom-3 z-[990] w-[320px] sm:w-[360px] max-w-[calc(100vw-24px)] bg-[var(--panel)]/95 border border-[var(--border)] rounded-xl shadow-xl flex flex-col overflow-hidden"
             >
-              <TcdsPanel onClose={() => setIsProspectiveOpen(false)} zonas={zonasTcds.res} cargando={zonasTcds.cargando} />
+              <TcdsPanel onClose={() => setIsProspectiveOpen(false)} zonas={zonasTcds.res}
+                cargando={zonasTcds.cargando}
+                onLocate={(lat, lon) => globeRef.current?.flyTo(lat, lon, 1.95)}
+              />
             </motion.aside>
           )}
         </AnimatePresence>
