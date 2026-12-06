@@ -16,6 +16,7 @@
     "@types/leaflet.markercluster": "^1.5.6",
     "@types/three": "^0.187.0",
     "@types/topojson-client": "^3.1.5",
+    "decimal.js": "^10.6.0",
     "dotenv": "^17.2.3",
     "express": "^4.22.3",
     "html2canvas": "^1.4.1",
@@ -31,15 +32,15 @@
     "world-atlas": "^2.0.2"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.1.14",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
+    "@vitejs/plugin-react": "^5.0.4",
     "autoprefixer": "^10.4.21",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.23.15",
     "typescript": "~5.8.2",
     "vite": "^8.4.1",
-    "vite-plugin-pwa": "^2.0.0",
-    "@vitejs/plugin-react": "^5.0.4",
-    "@tailwindcss/vite": "^4.1.14"
+    "vite-plugin-pwa": "^2.0.0"
   }
 }
