@@ -2,18 +2,73 @@
 import React, { useEffect, useState } from 'react';
 import { calcularZonas, fetchUsgsUnion, REGLA, ResultadoZonas, MarcadorZona } from '../tcdsZonas';
 
+// Registro de clima espacial y efemérides: contexto, no entra al cálculo.
+export interface ClimaRegistro {
+  generadoUtc: string;
+  fuentes: Record<string, number | string>;
+  efemerides: { epoca: string; periodos_dias: { sinodico: number; anomalistico: number; solar: number } };
+  kp: [number, number][];
+  dst: [number, number][];
+  viento: [number, number, number][];
+}
+
+let climaCache: ClimaRegistro | null = null;
+async function cargarClima(nowMs: number): Promise<ClimaRegistro | null> {
+  try {
+    const r = await fetch(`./clima_espacial.json?v=${nowMs}`, { cache: 'no-store' });
+    if (r.ok) climaCache = await r.json();
+  } catch {
+    /* sin respuesta: se conserva el último registro cargado */
+  }
+  return climaCache;
+}
+
+// último valor registrado en o antes de t (sin interpolar ni promediar)
+function enOAntes<T extends number[]>(serie: T[], t: number): T | null {
+  let lo = 0;
+  let hi = serie.length - 1;
+  let ans: T | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (serie[mid][0] <= t) {
+      ans = serie[mid];
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return ans;
+}
+
+function contexto(c: ClimaRegistro | null, t: number): string[] {
+  if (!c) return ['Clima espacial: sin registro cargado'];
+  const kp = enOAntes(c.kp, t);
+  const dst = enOAntes(c.dst, t);
+  const w = enOAntes(c.viento, t);
+  const ep = Date.parse(c.efemerides.epoca);
+  const d = (t - ep) / 86400000;
+  const P = c.efemerides.periodos_dias;
+  const md = (x: number, p: number) => (((x % p) + p) % p).toFixed(2);
+  const hora = (x: number[] | null) => (x ? new Date(x[0]).toISOString().slice(5, 16).replace('T', ' ') : '');
+  return [
+    `Kp ${kp ? kp[1].toFixed(2) : '—'} (${hora(kp)}) · Dst ${dst ? `${dst[1]} nT` : '—'} (${hora(dst)})`,
+    `Viento solar ${w ? `${w[1]} km/s · ${w[2]} p/cm³` : '— (registro desde ' + (c.viento[0] ? hora(c.viento[0]) : 'hoy') + ')'}`,
+    `Días desde J2000 mod sinódico ${md(d, P.sinodico)} / ${P.sinodico} · anomalístico ${md(d, P.anomalistico)} / ${P.anomalistico} · solar ${md(d, P.solar)} / ${P.solar}`
+  ];
+}
+
 const REFRESCO_MS = 15 * 60 * 1000;
 
 export function useZonasTcds() {
   const [res, setRes] = useState<ResultadoZonas | null>(null);
+  const [clima, setClima] = useState<ClimaRegistro | null>(null);
   const [cargando, setCargando] = useState(false);
   useEffect(() => {
     let vivo = true;
     const correr = async () => {
       setCargando(true);
       const now = Date.now();
-      const { eventos, fuentes } = await fetchUsgsUnion(now);
+      const [{ eventos, fuentes }, c] = await Promise.all([fetchUsgsUnion(now), cargarClima(now)]);
       if (vivo) {
+        setClima(c);
         setRes(calcularZonas(eventos, fuentes, now));
         setCargando(false);
       }
@@ -25,7 +80,7 @@ export function useZonasTcds() {
       window.clearInterval(id);
     };
   }, []);
-  return { res, cargando };
+  return { res, cargando, clima };
 }
 
 const utc = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
@@ -36,11 +91,12 @@ const dur = (ms: number) => {
 };
 const f6 = (x: number | null) => (x === null ? '—' : x.toFixed(6));
 
-const Marcador: React.FC<{ m: MarcadorZona; nowMs: number; onLocate?: (lat: number, lon: number) => void }> = ({
-  m,
-  nowMs,
-  onLocate
-}) => {
+const Marcador: React.FC<{
+  m: MarcadorZona;
+  nowMs: number;
+  clima: ClimaRegistro | null;
+  onLocate?: (lat: number, lon: number) => void;
+}> = ({ m, nowMs, clima, onLocate }) => {
   return (
     <div
       className="px-3 py-2 border-b border-[var(--border)] space-y-1 cursor-pointer hover:bg-[var(--panel-muted)]"
@@ -72,6 +128,12 @@ const Marcador: React.FC<{ m: MarcadorZona; nowMs: number; onLocate?: (lat: numb
             : `Sin M ≥ ${REGLA.MAG_LIBERACION} en la zona hasta ahora`}
         </div>
       </div>
+      <div className="font-mono text-[10px] text-[var(--text-dim)] border-l border-[var(--border)] pl-2 space-y-0.5">
+        <div>En el marcador · registro, no entra al cálculo:</div>
+        {contexto(clima, m.marcadorMs).map((l, i) => (
+          <div key={i}>{l}</div>
+        ))}
+      </div>
       <details className="text-[10px]">
         <summary className="cursor-pointer text-[var(--text-dim)]">Nodos ({m.nodos.length})</summary>
         <div className="font-mono text-[10px] text-[var(--text-dim)] mt-1 space-y-0.5">
@@ -89,10 +151,12 @@ const Marcador: React.FC<{ m: MarcadorZona; nowMs: number; onLocate?: (lat: numb
 export function ZonasTcds({
   res,
   cargando,
+  clima = null,
   onLocate
 }: {
   res: ResultadoZonas | null;
   cargando: boolean;
+  clima?: ClimaRegistro | null;
   onLocate?: (lat: number, lon: number) => void;
 }) {
   const nowMs = res?.actualizadoMs ?? Date.now();
@@ -114,6 +178,17 @@ export function ZonasTcds({
             <div>
               Actualizado {utc(res.actualizadoMs)} · {res.eventos} registros (todas las fuentes, sin descartar) · {res.zonasConNodos} zonas · refresco 15 min
             </div>
+            <div>Ahora · registro, no entra al cálculo:</div>
+            {contexto(clima, res.actualizadoMs).map((l, i) => (
+              <div key={`ctx${i}`}>{l}</div>
+            ))}
+            {clima && (
+              <div>
+                {Object.entries(clima.fuentes)
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join(' · ')}
+              </div>
+            )}
             <div>
               {Object.entries(res.fuentes)
                 .map(([k, v]) => `${k}: ${v}`)
@@ -150,7 +225,7 @@ export function ZonasTcds({
             {t} ({arr.length})
           </div>
           {arr.map((m, i) => (
-            <Marcador key={i} m={m} nowMs={nowMs} onLocate={onLocate} />
+            <Marcador key={i} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
           ))}
         </div>
       ))}

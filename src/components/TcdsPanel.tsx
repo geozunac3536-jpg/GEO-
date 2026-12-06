@@ -9,6 +9,7 @@ import React, { useMemo, useState } from 'react';
 import Decimal from 'decimal.js';
 import { ZonasTcds } from './ZonasTcds';
 import type { ResultadoZonas } from '../tcdsZonas';
+import type { ClimaRegistro } from './ZonasTcds';
 
 const D = Decimal.clone({ precision: 80 });
 const fmt = (x: Decimal, d = 20) => x.toSignificantDigits(d).toString();
@@ -37,11 +38,13 @@ export function TcdsPanel({
   onClose,
   zonas,
   cargando,
+  clima = null,
   onLocate
 }: {
   onClose: () => void;
   zonas: ResultadoZonas | null;
   cargando: boolean;
+  clima?: ClimaRegistro | null;
   onLocate?: (lat: number, lon: number) => void;
 }) {
   const [hIn, setHIn] = useState('69.8');
@@ -158,7 +161,7 @@ export function TcdsPanel({
         </button>
       </div>
       <div className="overflow-y-auto flex-1">
-        <ZonasTcds res={zonas} cargando={cargando} onLocate={onLocate} />
+        <ZonasTcds res={zonas} cargando={cargando} clima={clima} onLocate={onLocate} />
         <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] bg-[var(--panel-muted)]">LBCU · despejes</div>
         <div className="px-3 py-2 grid grid-cols-3 gap-2 border-b border-[var(--border)]">
           {([['Q', qIn, setQIn], ['Σ', sIn, setSIn], ['φ', fIn, setFIn]] as const).map(([lbl, v, set]) => (
