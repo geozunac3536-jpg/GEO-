@@ -1,6 +1,7 @@
 // Zonas · LBCU sobre la serie USGS. Refresco cada 15 minutos.
 import React, { useEffect, useState } from 'react';
 import { calcularZonas, fetchUsgsUnion, REGLA, ResultadoZonas, MarcadorZona } from '../tcdsZonas';
+import { avisarCambios } from '../avisos';
 
 // Registro de clima espacial y efemérides: contexto, no entra al cálculo.
 export interface ClimaRegistro {
@@ -69,7 +70,9 @@ export function useZonasTcds() {
       const [{ eventos, fuentes }, c] = await Promise.all([fetchUsgsUnion(now), cargarClima(now)]);
       if (vivo) {
         setClima(c);
-        setRes(calcularZonas(eventos, fuentes, now));
+        const r = calcularZonas(eventos, fuentes, now);
+        setRes(r);
+        if (eventos.length > 0) void avisarCambios(r);
         setCargando(false);
       }
     };
