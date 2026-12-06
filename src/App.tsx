@@ -400,8 +400,15 @@ export default function App() {
   const ventanasGlobo = useMemo(
     () =>
       (zonasTcds.res?.marcadores ?? [])
-        .filter((m) => !m.liberacionPosterior)
-        .map((m) => ({ latMin: m.latMin, latMax: m.latMax, lonMin: m.lonMin, lonMax: m.lonMax, abierta: m.enCurso })),
+        .map((m) => ({
+          latMin: m.latMin,
+          latMax: m.latMax,
+          lonMin: m.lonMin,
+          lonMax: m.lonMax,
+          estado: (m.liberacionPosterior ? 'vp' : m.enCurso ? 'abierta' : 'freno') as 'abierta' | 'freno' | 'vp'
+        }))
+        // orden de dibujo: verdaderos positivos abajo, ventanas abiertas arriba
+        .sort((a, b) => ['vp', 'freno', 'abierta'].indexOf(a.estado) - ['vp', 'freno', 'abierta'].indexOf(b.estado)),
     [zonasTcds.res]
   );
   const [prospectiveTab, setProspectiveTab] = useState<'critical' | 'all' | 'log'>('critical');
@@ -1579,7 +1586,7 @@ export default function App() {
         {/* GLOBO TERRÁQUEO 3D TRASLÚCIDO CON DIVISIONES POLÍTICAS Y FALLAS TECTÓNICAS */}
         <Globe3D
           ref={globeRef}
-          zones={filteredData}
+          zones={[]}
           prospectiveQuadrants={[]}
           fragilityCells={[]}
           ventanas={ventanasGlobo}
