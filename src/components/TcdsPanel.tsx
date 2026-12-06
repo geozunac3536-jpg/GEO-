@@ -1,6 +1,7 @@
 // =====================================================================
 // Panel TCDS · cálculo directo del marco LBCU, aritmética de 80 dígitos
-// Fuentes: TCDS_ES_RMF (pipeline H–LI), RMxAA (P1–P16), reporte (M02–M17).
+// Fuente: TCDS_ES_RMF (LBCU §1–§5, pipeline H–LI §10–§19).
+// φ es variable en [0, 1] (§1.2.4); no se le asigna valor fijo.
 // No contiene probabilidades, rangos, fechas probables ni ajustes.
 // Cada línea muestra la expresión, los valores sustituidos y el resultado.
 // =====================================================================
@@ -34,28 +35,51 @@ export function TcdsPanel({ onClose }: { onClose: () => void }) {
   const [hIn, setHIn] = useState('69.8');
   const [zIn, setZIn] = useState('1.5');
 
+  const [qIn, setQIn] = useState('1');
+  const [sIn, setSIn] = useState('1');
+  const [fIn, setFIn] = useState('0.5');
+
   const base = useMemo<Row[]>(() => {
-    const s5 = new D(5).sqrt();
-    const phi = new D(1).plus(s5).div(2);
-    const inv = phi.minus(1);
-    const qeq = new D(1).minus(inv);
-    const Q = new D(1).div(phi);
     const c = new D(299792458);
     const lmin = new D('1e-15');
     const krate = c.div(lmin);
-    return [
-      { expr: 'φ = (1 + √5)/2', sust: '(1 + 2.2360679775…)/2', val: fmt(phi, 40), src: 'RMxAA P2' },
-      { expr: 'φ − 1 = 1/φ', sust: `${fmt(phi, 20)} − 1`, val: fmt(inv, 40), src: 'π_3 §2' },
-      { expr: '(3 − √5)/2 = 1 − (φ − 1)', sust: `1 − ${fmt(inv, 20)}`, val: fmt(qeq, 40), src: 'reporte M05' },
-      { expr: '√5 − 2 = (3 − √5)/2 · (φ − 1)', sust: `${fmt(qeq, 20)} · ${fmt(inv, 20)}`, val: fmt(qeq.times(inv), 40), src: 'reporte M06' },
-      { expr: 'Q = φ − 1', sust: '§8.1', val: fmt(Q, 40), src: 'RMxAA §8.1' },
-      { expr: 'κbase = −Q·ϕ', sust: `−${fmt(Q, 20)} · ${fmt(phi, 20)}`, val: fmt(Q.times(phi).neg(), 40), src: 'RMxAA P4' },
-      { expr: 'n = 9·Q·ϕ', sust: `9 · ${fmt(Q, 20)} · ${fmt(phi, 20)}`, val: fmt(Q.times(phi).times(9), 40), src: 'RMxAA P5' },
-      { expr: 'K_RATE = c / Lmin', sust: '299 792 458 / 1×10⁻¹⁵', val: `${fmt(krate, 12)} s⁻¹`, src: 'RMxAA P10, P13' },
-      { expr: 'Δt = Lmin / c', sust: '1×10⁻¹⁵ / 299 792 458', val: `${fmt(lmin.div(c), 12)} s`, src: 'RMxAA P16' },
-      { expr: 'a_max = c · K_RATE', sust: `299 792 458 · ${fmt(krate, 12)}`, val: `${fmt(c.times(krate), 12)} m·s⁻²`, src: 'RMxAA P15' }
+    const dtmin = lmin.div(c);
+    const rows: Row[] = [
+      { expr: 'Q · Σ · τC = φ', sust: '0 ≤ Q, Σ, φ ≤ 1 ;  −1 ≤ τC ≤ +1', val: 'ecuación fundamental', src: 'RMF §1, §1.2.4' },
+      { expr: 'K_RATE = c / Lmin', sust: '299 792 458 / 1×10⁻¹⁵', val: `${fmt(krate, 12)} s⁻¹`, src: 'RMF §5.1' },
+      { expr: 'Δt_min = Lmin / c', sust: '1×10⁻¹⁵ / 299 792 458', val: `${fmt(dtmin, 12)} s`, src: 'RMF §5.1' }
     ];
-  }, []);
+    let Q: Decimal, S: Decimal, F: Decimal;
+    try {
+      Q = new D(qIn); S = new D(sIn); F = new D(fIn);
+    } catch {
+      rows.push({ expr: 'Despeje', sust: 'entrada no numérica', val: '—', src: '' });
+      return rows;
+    }
+    const fuera = (x: Decimal, lo: number, hi: number) => x.lt(lo) || x.gt(hi);
+    if (fuera(Q, 0, 1) || fuera(S, 0, 1) || fuera(F, 0, 1)) {
+      rows.push({ expr: 'Rangos', sust: `Q = ${Q}, Σ = ${S}, φ = ${F}`, val: 'fuera de 0 ≤ Q, Σ, φ ≤ 1', src: 'RMF §1.2.4' });
+      return rows;
+    }
+    if (Q.isZero() || S.isZero()) {
+      rows.push({ expr: 'τC = φ / (Q·Σ)', sust: `Q·Σ = ${Q.times(S)}`, val: 'Q = 0 o Σ = 0: no hay manifestación (φ = 0)', src: 'RMF §1.2.1' });
+      return rows;
+    }
+    const tau = F.div(Q.times(S));
+    rows.push({ expr: 'τC = φ / (Q·Σ)', sust: `${F} / (${Q} · ${S})`, val: fmt(tau, 40), src: 'RMF §2' });
+    if (tau.gt(1)) {
+      rows.push({ expr: '−1 ≤ τC ≤ +1', sust: `τC = ${fmt(tau, 12)}`, val: 'fuera del rango: φ > Q·Σ', src: 'RMF §1.2.4' });
+      return rows;
+    }
+    if (tau.isZero()) {
+      rows.push({ expr: 'τC = 0', sust: 'φ = 0', val: 'equilibrio sincronizado: sin transición', src: 'RMF §1.2.1, §5.2' });
+      return rows;
+    }
+    rows.push({ expr: 'Q = φ / (Σ·τC)', sust: `${F} / (${S} · ${fmt(tau, 12)})`, val: fmt(F.div(S.times(tau)), 40), src: 'RMF §2.4' });
+    rows.push({ expr: 'Σ = φ / (Q·τC)', sust: `${F} / (${Q} · ${fmt(tau, 12)})`, val: fmt(F.div(Q.times(tau)), 40), src: 'RMF §2.4' });
+    rows.push({ expr: 'tasa local = τC · K_RATE', sust: `${fmt(tau, 12)} · ${fmt(krate, 12)}`, val: `${fmt(tau.times(krate), 20)} s⁻¹`, src: 'RMF §5.2' });
+    return rows;
+  }, [qIn, sIn, fIn]);
 
   const hli = useMemo<Row[]>(() => {
     const Hb = new D('73.04');
@@ -111,7 +135,7 @@ export function TcdsPanel({ onClose }: { onClose: () => void }) {
       <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
           <div className="font-semibold text-sm text-[var(--text-main)]">Cálculos TCDS · LBCU</div>
-          <p className="text-[10px] text-[var(--text-dim)]">Q · Σ · τC = ϕ · 80 dígitos · cada cálculo visible</p>
+          <p className="text-[10px] text-[var(--text-dim)]">Q · Σ · τC = φ · 80 dígitos · cada cálculo visible</p>
         </div>
         <button
           onClick={onClose}
@@ -122,7 +146,20 @@ export function TcdsPanel({ onClose }: { onClose: () => void }) {
         </button>
       </div>
       <div className="overflow-y-auto flex-1">
-        <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] bg-[var(--panel-muted)]">Valores del marco</div>
+        <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] bg-[var(--panel-muted)]">LBCU · despejes</div>
+        <div className="px-3 py-2 grid grid-cols-3 gap-2 border-b border-[var(--border)]">
+          {([['Q', qIn, setQIn], ['Σ', sIn, setSIn], ['φ', fIn, setFIn]] as const).map(([lbl, v, set]) => (
+            <label key={lbl} className="text-[10px] text-[var(--text-dim)] flex flex-col gap-1">
+              {lbl}
+              <input
+                value={v}
+                onChange={(e) => set(e.target.value)}
+                inputMode="decimal"
+                className="font-mono text-xs px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--panel)] text-[var(--text-main)]"
+              />
+            </label>
+          ))}
+        </div>
         {base.map((r) => (
           <Fila key={r.expr} r={r} />
         ))}
@@ -151,8 +188,8 @@ export function TcdsPanel({ onClose }: { onClose: () => void }) {
           <Fila key={i} r={r} />
         ))}
         <p className="px-3 py-3 text-[10px] text-[var(--text-dim)] leading-relaxed">
-          Los eventos USGS se muestran como registros. Este panel no les asigna Q, Σ ni τC: el marco no define
-          esa asignación para datos sísmicos, y aquí no se agrega ninguna.
+          Los eventos USGS se muestran como registros. El despeje se calcula con los valores de Q, Σ y φ que se
+          escriben arriba; aún no hay regla que los tome de cada sismo.
         </p>
       </div>
     </div>
