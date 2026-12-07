@@ -143,3 +143,13 @@ Las intervenciones anteriores al PR #3 (2026-12-04) no quedaron registradas aqu�
 - Referencia: PR #17
 - Hash previo: 89109ff45541a36e7a33d20ba8213e6b46c3e33fc31cef211dc5b72e9677ab76
 - Hash: d296ae407a31fbe705269890d750527052101a55e979f021ad1c3e3c9cca5a78
+
+## 0014 · 2026-12-06 21:20 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Cada ventana activa con coordenada, nombre claro y magnitud desde el último refresco; la ventana es irreversible: se sella y se agrega su efeméride espacial como dato en cada refresco de su seguimiento; sin vigencia arbitraria (no hasta 2027); el minuto de apertura se sostiene con los refrescos siguientes; contar los falsos negativos (sismo sin ventana previa = falla de selectividad); cada refresco da el resultado global. No dejar nada mal puesto.
+- Estado previo: Ventanas con vencimiento de 90 días ('sin confirmación'); sin nombre de lugar ni magnitud en la ficha; el clima solo se mostraba en el instante del marcador; un corrimiento de minutos por revisión de USGS podía crear una ventana duplicada; no se contaban falsos negativos.
+- Intervención entregada: Ventana sellada sin vencimiento: abierta hasta su liberación; la ventana se identifica por zona y tramo inicio→marcador, así un corrimiento por revisión no la duplica ni la mueve; ficha con nombre del lugar (último registro USGS de la ventana), coordenadas de la celda y M máxima registrada en la ventana hasta el último refresco (no hay fórmula de magnitud esperada en el marco; no se agregó ninguna); seguimiento por refresco con nodos, Σ, τC, M máxima, Kp, Dst, viento solar y efemérides (refrescos idénticos se cuentan, no se repiten); falsos negativos = M ≥ 4.5 evaluable sin ventana sellada abierta antes en su zona; resumen global en cada refresco: abiertas, verdaderos positivos, falsos negativos, en proceso. Con datos reales: 43 abiertas, 60 verdaderos positivos, 1 698 falsos negativos de 1 719 liberaciones evaluables, 16 en proceso.
+- Referencia: PR #18
+- Hash previo: d296ae407a31fbe705269890d750527052101a55e979f021ad1c3e3c9cca5a78
+- Hash: 3eb7599d01fd56c8b12d17209501a3fd1fae24a6d4317676900c956daed7f179

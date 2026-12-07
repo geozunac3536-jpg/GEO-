@@ -4,6 +4,9 @@ import {
   calcularZonas,
   fetchUsgsUnion,
   fusionarRegistro,
+  falsosNegativos,
+  magMaxVentana,
+  lugarVentana,
   REGLA,
   ResultadoZonas,
   MarcadorZona,
@@ -97,9 +100,14 @@ export function useZonasTcds() {
         setClima(c);
         const calc = calcularZonas(eventos, fuentes, now);
         // sin datos de USGS no se toca el registro sellado
-        const registro = eventos.length > 0 ? fusionarRegistro(leerRegistro(), calc) : leerRegistro();
+        const registro =
+          eventos.length > 0 ? fusionarRegistro(leerRegistro(), calc, (t) => contexto(c, t)) : leerRegistro();
         if (eventos.length > 0) guardarRegistro(registro);
-        const r: ResultadoZonas = { ...calc, marcadores: registro };
+        const r: ResultadoZonas = {
+          ...calc,
+          marcadores: registro,
+          falsosNegativos: falsosNegativos(registro, calc.liberaciones ?? [])
+        };
         setRes(r);
         if (eventos.length > 0) void avisarCambios(r);
         setCargando(false);
@@ -129,58 +137,51 @@ const Marcador: React.FC<{
   clima: ClimaRegistro | null;
   onLocate?: (lat: number, lon: number) => void;
 }> = ({ m, nowMs, clima, onLocate }) => {
+  const v = m as VentanaSellada;
+  const ult = m.nodos[m.nodos.length - 1];
   return (
     <div
       className="px-3 py-2 border-b border-[var(--border)] space-y-1 cursor-pointer hover:bg-[var(--panel-muted)]"
       onClick={() => onLocate?.((m.latMin + m.latMax) / 2, (m.lonMin + m.lonMax) / 2)}
     >
-      <div className="flex justify-between gap-2 text-[11px]">
-        <span className="font-mono text-[var(--text-main)]">{m.zona}</span>
+      <div className="flex justify-between gap-2">
+        <span className="text-xs font-semibold text-[var(--text-main)]">{lugarVentana(m) || m.zona}</span>
         <span
-          className={`text-[10px] font-semibold shrink-0 ${
-            m.liberacionPosterior ? 'text-teal-400' : m.enCurso ? 'text-sky-400' : 'text-[var(--text-dim)]'
-          }`}
+          className={`text-[10px] font-semibold shrink-0 ${m.liberacionPosterior ? 'text-teal-400' : 'text-sky-400'}`}
         >
-          {m.liberacionPosterior ? 'Verdadero positivo' : m.enCurso ? 'Ventana abierta · en cola' : `Sin confirmación en ${REGLA.VIGENCIA_DIAS} d`}
+          {m.liberacionPosterior ? 'Verdadero positivo' : 'Ventana abierta · sellada'}
         </span>
       </div>
       <div className="font-mono text-[10px] text-[var(--text-dim)] space-y-0.5">
+        <div>{m.zona}</div>
+        <div className="text-[var(--text-main)]">
+          {m.liberacionPosterior
+            ? `Abierta ${dur(m.liberacionPosterior.tMs - m.marcadorMs)} hasta su liberación`
+            : `Abierta desde hace ${dur(nowMs - m.marcadorMs)}`}{' '}
+          · M máxima registrada en la ventana hasta el último refresco: {magMaxVentana(m).toFixed(1)}
+        </div>
         {'origen' in m && (
           <div>
-            Sellada {utc((m as VentanaSellada).selloMs)} ·{' '}
-            {(m as VentanaSellada).origen === 'prospectivo'
-              ? 'vista abierta por la app (prospectiva)'
-              : 'encontrada ya resuelta en la serie (retrospectiva)'}
-            {(m as VentanaSellada).enSerie ? '' : ' · la serie revisada de USGS ya no la reproduce; se conserva su último estado'}
+            Sellada {utc(v.selloMs)} ·{' '}
+            {v.origen === 'prospectivo' ? 'vista abierta por la app (prospectiva)' : 'encontrada ya resuelta en la serie (retrospectiva)'}
+            {v.enSerie ? '' : ' · la serie revisada de USGS ya no la reproduce; se conserva sellada'}
           </div>
         )}
-        <div>Inicio de la caída: {utc(m.inicioMs)}</div>
-        <div>Marcador (3.er nodo τC &gt; 0): {utc(m.marcadorMs)}</div>
+        <div>
+          Inicio de la caída {utc(m.inicioMs)} · marcador {utc(m.marcadorMs)}
+        </div>
         {m.frenoMs && (
           <div>
-            Freno (τC ≤ 0): {utc(m.frenoMs)} · la caída duró {dur(m.frenoMs - m.inicioMs)} · la ventana sigue abierta
+            Freno (τC ≤ 0) {utc(m.frenoMs)} · la caída duró {dur(m.frenoMs - m.inicioMs)} · la ventana sigue sellada
           </div>
         )}
-        {m.liberacionPosterior ? (
-          <>
-            <div className="text-teal-400">
-              Verdadero positivo: M {m.liberacionPosterior.mag.toFixed(1)} · {utc(m.liberacionPosterior.tMs)} ·{' '}
-              {m.liberacionPosterior.place}
-            </div>
-            <div>
-              Ventana abierta {dur(m.liberacionPosterior.tMs - m.marcadorMs)} (marcador → liberación) ·{' '}
-              {dur(m.liberacionPosterior.tMs - m.inicioMs)} desde el inicio de la caída · cálculo ciego: cada nodo usó
-              solo registros previos
-            </div>
-          </>
-        ) : m.enCurso ? (
-          <div>
-            Abierta desde el marcador: {dur(nowMs - m.marcadorMs)} · vigencia hasta{' '}
-            {utc(m.marcadorMs + REGLA.VIGENCIA_DIAS * 86400000)}
-          </div>
-        ) : (
-          <div>
-            Cumplió {REGLA.VIGENCIA_DIAS} días sin M ≥ {REGLA.MAG_LIBERACION} en la zona
+        <div>
+          Último nodo {ult ? utc(ult.tMs) : '—'} · Σ {f6(ult?.sigma ?? null)} · τC {f6(ult?.tauC ?? null)} · {m.nodos.length} nodos
+        </div>
+        {m.liberacionPosterior && (
+          <div className="text-teal-400">
+            Liberación M {m.liberacionPosterior.mag.toFixed(1)} · {utc(m.liberacionPosterior.tMs)} ·{' '}
+            {m.liberacionPosterior.place} · {dur(m.liberacionPosterior.tMs - m.inicioMs)} desde el inicio de la caída
           </div>
         )}
       </div>
@@ -190,7 +191,30 @@ const Marcador: React.FC<{
           <div key={i}>{l}</div>
         ))}
       </div>
-      <details className="text-[10px]">
+      {v.seguimiento && v.seguimiento.length > 0 && (
+        <details className="text-[10px]" onClick={(e) => e.stopPropagation()}>
+          <summary className="cursor-pointer text-[var(--text-dim)]">
+            Seguimiento por refresco ({v.seguimiento.reduce((a, x) => a + x.refrescos, 0)} refrescos)
+          </summary>
+          <div className="font-mono text-[10px] text-[var(--text-dim)] mt-1 space-y-1">
+            {v.seguimiento.map((x, i) => (
+              <div key={i}>
+                <div>
+                  {utc(x.desdeMs)}
+                  {x.refrescos > 1 ? ` → ${utc(x.hastaMs)} (${x.refrescos} refrescos iguales)` : ''} · {x.nodos} nodos · Σ{' '}
+                  {f6(x.sigma)} · τC {f6(x.tauC)} · M máx {x.magMax.toFixed(1)}
+                </div>
+                {x.contexto.map((l, k) => (
+                  <div key={k} className="pl-2">
+                    {l}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+      <details className="text-[10px]" onClick={(e) => e.stopPropagation()}>
         <summary className="cursor-pointer text-[var(--text-dim)]">Nodos ({m.nodos.length})</summary>
         <div className="font-mono text-[10px] text-[var(--text-dim)] mt-1 space-y-0.5">
           {m.nodos.map((n, i) => (
@@ -217,13 +241,13 @@ export function ZonasTcds({
 }) {
   const nowMs = res?.actualizadoMs ?? Date.now();
   // cola: en el orden en que se abrieron (marcador más antiguo primero)
-  const enCurso = (res?.marcadores.filter((m) => m.enCurso && !m.liberacionPosterior) ?? [])
+  const cola = (res?.marcadores.filter((m) => !m.liberacionPosterior) ?? []).slice().sort((a, b) => a.marcadorMs - b.marcadorMs);
+  const vp = (res?.marcadores.filter((m) => m.liberacionPosterior) ?? [])
     .slice()
-    .sort((a, b) => a.marcadorMs - b.marcadorMs);
-  const freno = res?.marcadores.filter((m) => !m.enCurso && !m.liberacionPosterior) ?? [];
-  const proceso = res?.enProceso ?? [];
-  const vp = res?.marcadores.filter((m) => m.liberacionPosterior) ?? [];
+    .sort((a, b) => (b.liberacionPosterior?.tMs ?? 0) - (a.liberacionPosterior?.tMs ?? 0));
   const vpProsp = vp.filter((m) => (m as VentanaSellada).origen === 'prospectivo').length;
+  const fn = (res?.falsosNegativos ?? []).slice().sort((a, b) => b.tMs - a.tMs);
+  const proceso = res?.enProceso ?? [];
   return (
     <div>
       <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] bg-[var(--panel-muted)]">
@@ -232,12 +256,14 @@ export function ZonasTcds({
       <div className="px-3 py-2 border-b border-[var(--border)] font-mono text-[10px] text-[var(--text-dim)] space-y-0.5">
         <div>Σn = 1 − H_norm (magnitudes desde la última liberación) · τCn = Σn − Σn−1</div>
         <div>
-          Liberación: M ≥ {REGLA.MAG_LIBERACION} · marcador: {REGLA.NODOS_MARCADOR} nodos seguidos con τC &gt; 0 · freno: τC ≤ 0
+          Liberación: M ≥ {REGLA.MAG_LIBERACION} · marcador: {REGLA.NODOS_MARCADOR} nodos seguidos con τC &gt; 0 · la
+          ventana sellada no vence: queda abierta hasta su liberación
         </div>
         {res ? (
           <>
             <div>
-              Actualizado {utc(res.actualizadoMs)} · {res.eventos} registros (todas las fuentes, sin descartar) · {res.zonasConNodos} zonas · refresco 10 min
+              Actualizado {utc(res.actualizadoMs)} · {res.eventos} registros (todas las fuentes, sin descartar) ·{' '}
+              {res.zonasConNodos} zonas · refresco 10 min
             </div>
             <div>Ahora · registro, no entra al cálculo:</div>
             {contexto(clima, res.actualizadoMs).map((l, i) => (
@@ -260,23 +286,32 @@ export function ZonasTcds({
           <div>{cargando ? 'Cargando USGS…' : 'Sin datos'}</div>
         )}
       </div>
-      <div className="grid grid-cols-3 text-center border-b border-[var(--border)] py-1.5">
+      <div className="grid grid-cols-4 text-center border-b border-[var(--border)] py-1.5">
         <div>
-          <div className="font-mono text-base text-sky-400">{enCurso.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Ventanas abiertas en cola</div>
-        </div>
-        <div>
-          <div className="font-mono text-base text-[var(--text-main)]">{freno.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Sin confirmación en {REGLA.VIGENCIA_DIAS} d</div>
+          <div className="font-mono text-base text-sky-400">{cola.length}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Ventanas abiertas</div>
         </div>
         <div>
           <div className="font-mono text-base text-teal-400">{vp.length}</div>
           <div className="text-[9px] text-[var(--text-dim)]">
-            Verdaderos positivos (M ≥ {REGLA.MAG_LIBERACION} en la zona tras el marcador) · {vpProsp} prospectivos ·{' '}
-            {vp.length - vpProsp} retrospectivos
+            Verdaderos positivos ({vpProsp} prosp.)
           </div>
         </div>
+        <div>
+          <div className="font-mono text-base text-orange-400">{fn.length}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Falsos negativos</div>
+        </div>
+        <div>
+          <div className="font-mono text-base text-[var(--text-main)]">{proceso.length}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">En proceso</div>
+        </div>
       </div>
+      <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-sky-400">
+        Cola de ventanas abiertas · orden de apertura ({cola.length})
+      </div>
+      {cola.map((m, i) => (
+        <Marcador key={`c${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
+      ))}
       <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-[var(--text-dim)]">
         En proceso · caída de 1–{REGLA.NODOS_MARCADOR - 1} nodos, sin marcador ({proceso.length})
       </div>
@@ -286,23 +321,26 @@ export function ZonasTcds({
           className="px-3 py-1.5 border-b border-[var(--border)] font-mono text-[10px] text-[var(--text-dim)] cursor-pointer hover:bg-[var(--panel-muted)]"
           onClick={() => onLocate?.((p.latMin + p.latMax) / 2, (p.lonMin + p.lonMax) / 2)}
         >
+          {(p.nodos[p.nodos.length - 1]?.place || p.zona) + ' · '}
           {p.zona} · {p.nodos.length} nodo{p.nodos.length > 1 ? 's' : ''} con τC &gt; 0 desde {utc(p.inicioMs)}
         </div>
       ))}
-      {(
-        [
-          ['Cola de ventanas abiertas (orden de apertura)', enCurso, 'text-sky-400'],
-          ['Verdaderos positivos', vp, 'text-teal-400'],
-          [`Sin confirmación en ${REGLA.VIGENCIA_DIAS} días`, freno, 'text-[var(--text-dim)]']
-        ] as const
-      ).map(([t, arr, cls]) => (
-        <div key={t}>
-          <div className={`px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] ${cls}`}>
-            {t} ({arr.length})
-          </div>
-          {arr.map((m, i) => (
-            <Marcador key={i} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
-          ))}
+      <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-teal-400">
+        Verdaderos positivos ({vp.length})
+      </div>
+      {vp.map((m, i) => (
+        <Marcador key={`v${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
+      ))}
+      <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-orange-400">
+        Falsos negativos · M ≥ {REGLA.MAG_LIBERACION} sin ventana abierta antes en su zona ({fn.length})
+      </div>
+      {fn.map((l, i) => (
+        <div
+          key={`fn${i}`}
+          className="px-3 py-1.5 border-b border-[var(--border)] font-mono text-[10px] text-[var(--text-dim)] cursor-pointer hover:bg-[var(--panel-muted)]"
+          onClick={() => onLocate?.((l.latMin + l.latMax) / 2, (l.lonMin + l.lonMax) / 2)}
+        >
+          M {l.mag.toFixed(1)} · {utc(l.tMs)} · {l.place} · {l.zona}
         </div>
       ))}
     </div>
