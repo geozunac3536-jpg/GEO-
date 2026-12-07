@@ -21,7 +21,9 @@
 //   cola      ventanas abiertas de una zona, una por marcador, sin fusionarse
 //   en proceso  caída de 1 o 2 nodos aún sin marcador
 //   verdadero positivo  primera liberación en la zona después del marcador
-//   sin confirmación    la ventana cumple 90 días sin liberación en su zona
+//   sin vencimiento     una ventana sellada sigue abierta hasta su liberación
+//   falso negativo      liberación en una zona sin ventana abierta antes de ella
+//                       (solo después del ancla de la zona, donde hay cálculo)
 //   cálculo ciego       cada nodo usa solo registros de su instante o anteriores
 // =====================================================================
 
@@ -39,6 +41,7 @@ export interface NodoZona {
   tMs: number;
   fuente: string;
   mag: number;
+  place: string;
   sigma: number | null;
   tauC: number | null;
 }
@@ -70,16 +73,31 @@ export interface EnProceso {
   nodos: NodoZona[];
 }
 
+export interface Liberacion {
+  zona: string;
+  latMin: number;
+  latMax: number;
+  lonMin: number;
+  lonMax: number;
+  tMs: number;
+  mag: number;
+  place: string;
+}
+
 export interface ResultadoZonas {
   actualizadoMs: number;
   enProceso?: EnProceso[];
+  /** liberaciones evaluables (después del ancla de su zona) */
+  liberaciones?: Liberacion[];
+  /** liberaciones sin ventana sellada abierta antes en su zona */
+  falsosNegativos?: Liberacion[];
   fuentes: Record<string, number | string>;
   eventos: number;
   zonasConNodos: number;
   marcadores: MarcadorZona[];
 }
 
-export const REGLA = { MAG_LIBERACION: 4.5, NODOS_MARCADOR: 3, PASO_MAG: 0.1, REGISTRO_DIAS: 90, VIGENCIA_DIAS: 90 } as const;
+export const REGLA = { MAG_LIBERACION: 4.5, NODOS_MARCADOR: 3, PASO_MAG: 0.1, REGISTRO_DIAS: 90 } as const;
 
 const FEED = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/';
 
@@ -234,6 +252,7 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
   }
   const marcadores: MarcadorZona[] = [];
   const enProceso: EnProceso[] = [];
+  const liberaciones: Liberacion[] = [];
   porZona.forEach((evs, k) => {
     const [la, lo] = k.split(',').map(Number);
     const zona = {
@@ -276,7 +295,7 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
       const s = sigmaDe(acc, total);
       const tau = s !== null && sPrev !== null ? s - sPrev : null;
       const abiertoAntes = abierto;
-      const nodo: NodoZona = { tMs: e.tMs, fuente: `${grupo.length} reg. · ${fuentesNodo}`, mag: e.mag, sigma: s, tauC: tau };
+      const nodo: NodoZona = { tMs: e.tMs, place: e.place, fuente: `${grupo.length} reg. · ${fuentesNodo}`, mag: e.mag, sigma: s, tauC: tau };
 
       if (tau !== null && tau > 0) {
         caida.push(nodo);
@@ -308,6 +327,7 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
 
       if (e.mag >= REGLA.MAG_LIBERACION) {
         const lib = { tMs: e.tMs, mag: e.mag, place: e.place };
+        liberaciones.push({ zona: nombre, ...zona, ...lib });
         // Verdadero positivo para cada ventana de la cola de esta zona abierta antes de este instante
         for (const m of marcadores) {
           if (m.zona === nombre && !m.liberacionPosterior && e.tMs > m.marcadorMs) {
@@ -329,12 +349,9 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
       enProceso.push({ zona: nombre, ...zona, inicioMs: caida[0].tMs, nodos: [...caida] });
     }
   });
-  const vence = REGLA.VIGENCIA_DIAS * 86400000;
-  for (const m of marcadores) {
-    if (!m.liberacionPosterior) m.enCurso = nowMs - m.marcadorMs <= vence;
-  }
+  for (const m of marcadores) m.enCurso = !m.liberacionPosterior;
   marcadores.sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs);
-  return { actualizadoMs: nowMs, fuentes, eventos: eventos.length, zonasConNodos: porZona.size, marcadores, enProceso };
+  return { actualizadoMs: nowMs, fuentes, eventos: eventos.length, zonasConNodos: porZona.size, marcadores, enProceso, liberaciones };
 }
 
 // =====================================================================
@@ -344,54 +361,116 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
 // ventana tal como se calculó la primera vez (sello) y solo avanza su estado:
 // abierta → freno o verdadero positivo. Nunca se borra antes de 90 días.
 // =====================================================================
+export interface Seguimiento {
+  /** primer y último refresco con este mismo estado */
+  desdeMs: number;
+  hastaMs: number;
+  refrescos: number;
+  nodos: number;
+  sigma: number | null;
+  tauC: number | null;
+  magMax: number;
+  contexto: string[];
+}
+
 export interface VentanaSellada extends MarcadorZona {
   clave: string;
   selloMs: number;
-  /** prospectivo: la app la vio abierta antes de su freno o liberación. */
+  /** prospectivo: la app la vio abierta antes de su liberación. */
   origen: 'prospectivo' | 'retrospectivo';
   /** false: la serie revisada de USGS ya no reproduce esta ventana; se conserva su último estado. */
   enSerie: boolean;
+  /** un registro por cambio de estado entre refrescos (los refrescos iguales se cuentan) */
+  seguimiento: Seguimiento[];
 }
+
+export interface FalsoNegativo extends Liberacion {}
 
 export const claveVentana = (m: MarcadorZona) => `${m.zona}|${m.marcadorMs}`;
 
+export const magMaxVentana = (m: MarcadorZona) => m.nodos.reduce((x, n) => Math.max(x, n.mag), 0);
+export const lugarVentana = (m: MarcadorZona) => {
+  for (let i = m.nodos.length - 1; i >= 0; i--) if (m.nodos[i].place) return m.nodos[i].place;
+  return '';
+};
+
+/** misma ventana si es de la misma zona y sus tramos inicio→marcador se tocan */
+const mismaVentana = (a: MarcadorZona, b: MarcadorZona) =>
+  a.zona === b.zona && a.inicioMs <= b.marcadorMs && b.inicioMs <= a.marcadorMs;
+
 export function fusionarRegistro(
   previo: VentanaSellada[],
-  res: ResultadoZonas
+  res: ResultadoZonas,
+  contexto: (tMs: number) => string[]
 ): VentanaSellada[] {
-  const mapa = new Map<string, VentanaSellada>();
-  // se conserva 30 días más allá de la vigencia, para ver su resultado
-  const limiteReg = res.actualizadoMs - (REGLA.VIGENCIA_DIAS + 30) * 86400000;
-  for (const v of previo) if (v.marcadorMs >= limiteReg) mapa.set(v.clave, { ...v, enSerie: false });
+  const ahora = res.actualizadoMs;
+  // abiertas: se conservan siempre; resueltas: 90 días después de su liberación
+  const lista: VentanaSellada[] = previo
+    .filter((v) => !v.liberacionPosterior || ahora - v.liberacionPosterior.tMs <= REGLA.REGISTRO_DIAS * 86400000)
+    .map((v) => ({ ...v, enSerie: false, seguimiento: v.seguimiento ?? [] }));
   for (const m of res.marcadores) {
-    const clave = claveVentana(m);
-    const v = mapa.get(clave);
+    const v = lista.find((x) => mismaVentana(x, m));
     if (!v) {
-      mapa.set(clave, {
+      lista.push({
         ...m,
-        clave,
-        selloMs: res.actualizadoMs,
+        clave: claveVentana(m),
+        selloMs: ahora,
         origen: m.enCurso ? 'prospectivo' : 'retrospectivo',
-        enSerie: true
+        enSerie: true,
+        seguimiento: []
       });
       continue;
     }
-    // el estado solo avanza; nada sellado retrocede
-    mapa.set(clave, {
-      ...v,
-      enSerie: true,
-      nodos: m.nodos.length >= v.nodos.length ? m.nodos : v.nodos,
-      frenoMs: v.frenoMs ?? m.frenoMs,
-      liberacionPosterior: v.liberacionPosterior ?? m.liberacionPosterior,
-      liberacionTrasFreno: null,
-      enCurso: v.liberacionPosterior || m.liberacionPosterior ? false : m.enCurso
-    });
+    // sellada: inicio, marcador y clave no se mueven; el estado solo avanza
+    v.enSerie = true;
+    if (m.nodos.length > v.nodos.length && m.nodos[0]?.tMs === v.nodos[0]?.tMs) v.nodos = m.nodos;
+    v.frenoMs = v.frenoMs ?? m.frenoMs;
+    v.liberacionPosterior = v.liberacionPosterior ?? m.liberacionPosterior;
+    v.liberacionTrasFreno = null;
   }
-  const vence = REGLA.VIGENCIA_DIAS * 86400000;
-  for (const v of mapa.values()) {
-    if (!v.liberacionPosterior) v.enCurso = res.actualizadoMs - v.marcadorMs <= vence;
+  for (const v of lista) {
+    v.enCurso = !v.liberacionPosterior;
+    if (!v.enCurso) continue; // resuelta: el seguimiento termina en su liberación
+    const ult = v.nodos[v.nodos.length - 1];
+    const snap: Seguimiento = {
+      desdeMs: ahora,
+      hastaMs: ahora,
+      refrescos: 1,
+      nodos: v.nodos.length,
+      sigma: ult?.sigma ?? null,
+      tauC: ult?.tauC ?? null,
+      magMax: magMaxVentana(v),
+      contexto: contexto(ahora)
+    };
+    const prev = v.seguimiento[v.seguimiento.length - 1];
+    const igual =
+      prev &&
+      prev.nodos === snap.nodos &&
+      prev.sigma === snap.sigma &&
+      prev.tauC === snap.tauC &&
+      prev.contexto.join('|') === snap.contexto.join('|');
+    if (igual) {
+      prev.hastaMs = ahora;
+      prev.refrescos++;
+    } else {
+      v.seguimiento.push(snap);
+    }
   }
-  return Array.from(mapa.values()).sort(
-    (a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs
+  return lista.sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || a.marcadorMs - b.marcadorMs);
+}
+
+/**
+ * Falso negativo: liberación evaluable en una zona donde ninguna ventana sellada
+ * estaba abierta antes de ella (marcador anterior y aún sin su liberación).
+ */
+export function falsosNegativos(reg: VentanaSellada[], libs: Liberacion[]): FalsoNegativo[] {
+  return libs.filter(
+    (l) =>
+      !reg.some(
+        (v) =>
+          v.zona === l.zona &&
+          v.marcadorMs < l.tMs &&
+          (!v.liberacionPosterior || v.liberacionPosterior.tMs >= l.tMs)
+      )
   );
 }
