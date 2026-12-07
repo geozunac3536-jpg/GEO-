@@ -1,6 +1,31 @@
 // Zonas · LBCU sobre la serie USGS. Refresco cada 10 minutos.
 import React, { useEffect, useState } from 'react';
-import { calcularZonas, fetchUsgsUnion, REGLA, ResultadoZonas, MarcadorZona } from '../tcdsZonas';
+import {
+  calcularZonas,
+  fetchUsgsUnion,
+  fusionarRegistro,
+  REGLA,
+  ResultadoZonas,
+  MarcadorZona,
+  VentanaSellada
+} from '../tcdsZonas';
+
+const CLAVE_REGISTRO = 'geosigma_registro_ventanas_v1';
+function leerRegistro(): VentanaSellada[] {
+  try {
+    const raw = localStorage.getItem(CLAVE_REGISTRO);
+    return raw ? (JSON.parse(raw) as VentanaSellada[]) : [];
+  } catch {
+    return [];
+  }
+}
+function guardarRegistro(v: VentanaSellada[]) {
+  try {
+    localStorage.setItem(CLAVE_REGISTRO, JSON.stringify(v));
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
 import { avisarCambios } from '../avisos';
 
 // Registro de clima espacial y efemérides: contexto, no entra al cálculo.
@@ -70,7 +95,11 @@ export function useZonasTcds() {
       const [{ eventos, fuentes }, c] = await Promise.all([fetchUsgsUnion(now), cargarClima(now)]);
       if (vivo) {
         setClima(c);
-        const r = calcularZonas(eventos, fuentes, now);
+        const calc = calcularZonas(eventos, fuentes, now);
+        // sin datos de USGS no se toca el registro sellado
+        const registro = eventos.length > 0 ? fusionarRegistro(leerRegistro(), calc) : leerRegistro();
+        if (eventos.length > 0) guardarRegistro(registro);
+        const r: ResultadoZonas = { ...calc, marcadores: registro };
         setRes(r);
         if (eventos.length > 0) void avisarCambios(r);
         setCargando(false);
@@ -116,6 +145,15 @@ const Marcador: React.FC<{
         </span>
       </div>
       <div className="font-mono text-[10px] text-[var(--text-dim)] space-y-0.5">
+        {'origen' in m && (
+          <div>
+            Sellada {utc((m as VentanaSellada).selloMs)} ·{' '}
+            {(m as VentanaSellada).origen === 'prospectivo'
+              ? 'vista abierta por la app (prospectiva)'
+              : 'encontrada ya cerrada en la serie (retrospectiva)'}
+            {(m as VentanaSellada).enSerie ? '' : ' · la serie revisada de USGS ya no la reproduce; se conserva su último estado'}
+          </div>
+        )}
         <div>Inicio de la caída: {utc(m.inicioMs)}</div>
         <div>Marcador (3.er nodo τC &gt; 0): {utc(m.marcadorMs)}</div>
         {m.liberacionPosterior ? (
@@ -182,6 +220,7 @@ export function ZonasTcds({
   const enCurso = res?.marcadores.filter((m) => m.enCurso && !m.liberacionPosterior) ?? [];
   const freno = res?.marcadores.filter((m) => !m.enCurso && !m.liberacionPosterior) ?? [];
   const vp = res?.marcadores.filter((m) => m.liberacionPosterior) ?? [];
+  const vpProsp = vp.filter((m) => (m as VentanaSellada).origen === 'prospectivo').length;
   return (
     <div>
       <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] bg-[var(--panel-muted)]">
@@ -229,7 +268,10 @@ export function ZonasTcds({
         </div>
         <div>
           <div className="font-mono text-base text-teal-400">{vp.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Verdaderos positivos (M ≥ {REGLA.MAG_LIBERACION} con la ventana abierta)</div>
+          <div className="text-[9px] text-[var(--text-dim)]">
+            Verdaderos positivos (M ≥ {REGLA.MAG_LIBERACION} con la ventana abierta) · {vpProsp} prospectivos ·{' '}
+            {vp.length - vpProsp} retrospectivos
+          </div>
         </div>
       </div>
       {(

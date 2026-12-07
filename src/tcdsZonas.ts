@@ -10,7 +10,7 @@
 //   nodo n    cada instante con registros en la zona; todos los registros de ese
 //             instante (todas las fuentes) entran al nodo
 //   Σn        1 − H_norm de las magnitudes (pasos de 0.1) acumuladas desde la
-//             última liberación de la zona; H_norm = −Σ p ln p / ln V, V > 1
+//             última liberación de la zona (sin liberación previa en la serie: no se calcula); H_norm = −Σ p ln p / ln V, V > 1
 //   τCn       Σn − Σn−1  (tC = dΣ/dt)
 //   liberación  sismo M ≥ 4.5 en la zona: reinicia la acumulación
 //   caída     τC > 0 en nodos consecutivos (la entropía baja)
@@ -231,6 +231,11 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
     let sPrev: number | null = null;
     let caida: NodoZona[] = [];
     let abierto: MarcadorZona | null = null;
+    // Anclaje: la acumulación solo existe desde una liberación conocida. Los nodos
+    // anteriores a la primera liberación de la serie no tienen inicio definido y
+    // no se calculan; así recortar el inicio de la ventana de 90 días no altera
+    // los nodos que sí tienen ancla.
+    let anclada = false;
 
     // Un nodo = un instante. Todos los registros con el mismo tiempo (de cualquier
     // fuente) entran juntos al mismo nodo: entre ellos dt = 0, y τC = dΣ/dt solo
@@ -240,6 +245,10 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
       while (j < evs.length && evs[j].tMs === evs[i].tMs) j++;
       const grupo = evs.slice(i, j);
       i = j;
+      if (!anclada) {
+        if (grupo.some((g) => g.mag >= REGLA.MAG_LIBERACION)) anclada = true;
+        continue;
+      }
       for (const g of grupo) {
         const key = Math.round(g.mag / REGLA.PASO_MAG);
         acc.set(key, (acc.get(key) || 0) + 1);
@@ -316,4 +325,59 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
   });
   marcadores.sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs);
   return { actualizadoMs: nowMs, fuentes, eventos: eventos.length, zonasConNodos: porZona.size, marcadores };
+}
+
+// =====================================================================
+// Registro sellado de ventanas (en el dispositivo, 90 días)
+// USGS revisa magnitudes, cambia ids y agrega registros tarde; al recalcular,
+// una ventana ya vista podría dejar de reproducirse. El registro conserva cada
+// ventana tal como se calculó la primera vez (sello) y solo avanza su estado:
+// abierta → freno o verdadero positivo. Nunca se borra antes de 90 días.
+// =====================================================================
+export interface VentanaSellada extends MarcadorZona {
+  clave: string;
+  selloMs: number;
+  /** prospectivo: la app la vio abierta antes de su freno o liberación. */
+  origen: 'prospectivo' | 'retrospectivo';
+  /** false: la serie revisada de USGS ya no reproduce esta ventana; se conserva su último estado. */
+  enSerie: boolean;
+}
+
+export const claveVentana = (m: MarcadorZona) => `${m.zona}|${m.marcadorMs}`;
+
+export function fusionarRegistro(
+  previo: VentanaSellada[],
+  res: ResultadoZonas
+): VentanaSellada[] {
+  const limite = res.actualizadoMs - REGLA.REGISTRO_DIAS * 86400000;
+  const mapa = new Map<string, VentanaSellada>();
+  for (const v of previo) if (v.marcadorMs >= limite) mapa.set(v.clave, { ...v, enSerie: false });
+  for (const m of res.marcadores) {
+    const clave = claveVentana(m);
+    const v = mapa.get(clave);
+    if (!v) {
+      mapa.set(clave, {
+        ...m,
+        clave,
+        selloMs: res.actualizadoMs,
+        origen: m.enCurso ? 'prospectivo' : 'retrospectivo',
+        enSerie: true
+      });
+      continue;
+    }
+    // el estado solo avanza; nada sellado retrocede
+    const yaCerrada = !v.enCurso || v.liberacionPosterior !== null;
+    mapa.set(clave, {
+      ...v,
+      enSerie: true,
+      nodos: m.nodos,
+      enCurso: yaCerrada ? false : m.enCurso,
+      frenoMs: v.frenoMs ?? m.frenoMs,
+      liberacionPosterior: v.liberacionPosterior ?? (yaCerrada && v.frenoMs !== null ? null : m.liberacionPosterior),
+      liberacionTrasFreno: v.liberacionTrasFreno ?? m.liberacionTrasFreno
+    });
+  }
+  return Array.from(mapa.values()).sort(
+    (a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs
+  );
 }
