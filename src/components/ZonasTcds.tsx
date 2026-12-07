@@ -1,4 +1,4 @@
-// Zonas · LBCU sobre la serie USGS. Refresco cada 15 minutos.
+// Zonas · LBCU sobre la serie USGS. Refresco cada 10 minutos.
 import React, { useEffect, useState } from 'react';
 import { calcularZonas, fetchUsgsUnion, REGLA, ResultadoZonas, MarcadorZona } from '../tcdsZonas';
 import { avisarCambios } from '../avisos';
@@ -56,7 +56,7 @@ function contexto(c: ClimaRegistro | null, t: number): string[] {
   ];
 }
 
-const REFRESCO_MS = 15 * 60 * 1000;
+const REFRESCO_MS = 10 * 60 * 1000;
 
 export function useZonasTcds() {
   const [res, setRes] = useState<ResultadoZonas | null>(null);
@@ -195,7 +195,7 @@ export function ZonasTcds({
         {res ? (
           <>
             <div>
-              Actualizado {utc(res.actualizadoMs)} · {res.eventos} registros (todas las fuentes, sin descartar) · {res.zonasConNodos} zonas · refresco 15 min
+              Actualizado {utc(res.actualizadoMs)} · {res.eventos} registros (todas las fuentes, sin descartar) · {res.zonasConNodos} zonas · refresco 10 min
             </div>
             <div>Ahora · registro, no entra al cálculo:</div>
             {contexto(clima, res.actualizadoMs).map((l, i) => (
