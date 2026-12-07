@@ -16,6 +16,8 @@
 //   caída     τC > 0 en nodos consecutivos (la entropía baja)
 //   marcador  la caída alcanza 3 nodos seguidos (cierre ν = 3)
 //   freno     primer nodo con τC ≤ 0 después del marcador
+//   verdadero positivo  liberación con la ventana abierta (entre el marcador y su freno)
+//   cálculo ciego       cada nodo usa solo registros de su instante o anteriores
 // =====================================================================
 
 export interface UsgsEvent {
@@ -47,7 +49,10 @@ export interface MarcadorZona {
   frenoMs: number | null;
   nodos: NodoZona[];
   enCurso: boolean;
+  /** Verdadero positivo: M ≥ liberación ocurrido con la ventana abierta (después del marcador, hasta su freno). */
   liberacionPosterior: { tMs: number; mag: number; place: string } | null;
+  /** Primer M ≥ liberación en la zona después del freno (la ventana ya estaba cerrada). */
+  liberacionTrasFreno: { tMs: number; mag: number; place: string } | null;
 }
 
 export interface ResultadoZonas {
@@ -244,6 +249,7 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
       const fuentesNodo = Array.from(new Set(grupo.map((g) => g.fuente))).join(' + ');
       const s = sigmaDe(acc, total);
       const tau = s !== null && sPrev !== null ? s - sPrev : null;
+      const abiertoAntes = abierto;
       const nodo: NodoZona = { tMs: e.tMs, fuente: `${grupo.length} reg. · ${fuentesNodo}`, mag: e.mag, sigma: s, tauC: tau };
 
       if (tau !== null && tau > 0) {
@@ -257,7 +263,8 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
             frenoMs: null,
             nodos: [...caida],
             enCurso: true,
-            liberacionPosterior: null
+            liberacionPosterior: null,
+            liberacionTrasFreno: null
           };
           marcadores.push(abierto);
         } else if (abierto) {
@@ -274,20 +281,34 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
       }
 
       if (e.mag >= REGLA.MAG_LIBERACION) {
+        const lib = { tMs: e.tMs, mag: e.mag, place: e.place };
+        // Verdadero positivo: la ventana estaba abierta al llegar este nodo
+        if (abiertoAntes && e.tMs > abiertoAntes.marcadorMs) {
+          abiertoAntes.liberacionPosterior = lib;
+          if (abiertoAntes.frenoMs === null || abiertoAntes.frenoMs === e.tMs) abiertoAntes.frenoMs = e.tMs;
+          abiertoAntes.enCurso = false;
+        }
         if (abierto) {
           abierto.enCurso = false;
           abierto = null;
+        }
+        // Ventanas ya frenadas de la zona: se anota la primera liberación posterior al freno
+        for (const m of marcadores) {
+          if (
+            m.zona === nombre &&
+            m !== abiertoAntes &&
+            !m.liberacionPosterior &&
+            !m.liberacionTrasFreno &&
+            m.frenoMs !== null &&
+            e.tMs > m.frenoMs
+          ) {
+            m.liberacionTrasFreno = lib;
+          }
         }
         acc = new Map();
         total = 0;
         sPrev = null;
         caida = [];
-        // registra la liberación como posterior a los marcadores previos de la zona
-        for (const m of marcadores) {
-          if (m.zona === nombre && !m.liberacionPosterior && e.tMs > m.marcadorMs) {
-            m.liberacionPosterior = { tMs: e.tMs, mag: e.mag, place: e.place };
-          }
-        }
         continue;
       }
       sPrev = s;

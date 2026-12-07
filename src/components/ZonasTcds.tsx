@@ -118,18 +118,34 @@ const Marcador: React.FC<{
       <div className="font-mono text-[10px] text-[var(--text-dim)] space-y-0.5">
         <div>Inicio de la caída: {utc(m.inicioMs)}</div>
         <div>Marcador (3.er nodo τC &gt; 0): {utc(m.marcadorMs)}</div>
-        {m.frenoMs ? (
-          <div>Freno (τC ≤ 0): {utc(m.frenoMs)} · duración {dur(m.frenoMs - m.inicioMs)}</div>
-        ) : m.enCurso ? (
-          <div>Tiempo en caída hasta ahora: {dur(nowMs - m.inicioMs)}</div>
-        ) : null}
-        <div>
-          {m.liberacionPosterior
-            ? `Verdadero positivo: M ${m.liberacionPosterior.mag.toFixed(1)} · ${utc(m.liberacionPosterior.tMs)} · ${dur(
-                m.liberacionPosterior.tMs - m.marcadorMs
-              )} después del marcador · ${m.liberacionPosterior.place}`
-            : `Sin M ≥ ${REGLA.MAG_LIBERACION} en la zona hasta ahora`}
-        </div>
+        {m.liberacionPosterior ? (
+          <>
+            <div>
+              Ventana abierta {dur(m.liberacionPosterior.tMs - m.inicioMs)} (inicio → liberación) · cálculo ciego: cada
+              nodo usó solo registros previos
+            </div>
+            <div className="text-teal-400">
+              Verdadero positivo: M {m.liberacionPosterior.mag.toFixed(1)} · {utc(m.liberacionPosterior.tMs)} ·{' '}
+              {dur(m.liberacionPosterior.tMs - m.marcadorMs)} después del marcador, con la ventana abierta ·{' '}
+              {m.liberacionPosterior.place}
+            </div>
+          </>
+        ) : m.frenoMs ? (
+          <>
+            <div>
+              Freno (τC ≤ 0): {utc(m.frenoMs)} · ventana abierta {dur(m.frenoMs - m.inicioMs)}
+            </div>
+            <div>
+              {m.liberacionTrasFreno
+                ? `M ${m.liberacionTrasFreno.mag.toFixed(1)} en la zona ${dur(
+                    m.liberacionTrasFreno.tMs - m.frenoMs
+                  )} después del freno (ventana ya cerrada) · ${utc(m.liberacionTrasFreno.tMs)}`
+                : `Sin M ≥ ${REGLA.MAG_LIBERACION} en la zona después del freno`}
+            </div>
+          </>
+        ) : (
+          <div>Ventana abierta hasta ahora: {dur(nowMs - m.inicioMs)}</div>
+        )}
       </div>
       <div className="font-mono text-[10px] text-[var(--text-dim)] border-l border-[var(--border)] pl-2 space-y-0.5">
         <div>En el marcador · registro, no entra al cálculo:</div>
@@ -209,11 +225,11 @@ export function ZonasTcds({
         </div>
         <div>
           <div className="font-mono text-base text-[var(--text-main)]">{freno.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Con freno, sin M ≥ {REGLA.MAG_LIBERACION}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Con freno</div>
         </div>
         <div>
           <div className="font-mono text-base text-teal-400">{vp.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Verdaderos positivos</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Verdaderos positivos (M ≥ {REGLA.MAG_LIBERACION} con la ventana abierta)</div>
         </div>
       </div>
       {(
