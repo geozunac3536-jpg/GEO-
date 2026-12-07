@@ -15,8 +15,13 @@
 //   liberación  sismo M ≥ 4.5 en la zona: reinicia la acumulación
 //   caída     τC > 0 en nodos consecutivos (la entropía baja)
 //   marcador  la caída alcanza 3 nodos seguidos (cierre ν = 3)
-//   freno     primer nodo con τC ≤ 0 después del marcador
-//   verdadero positivo  liberación con la ventana abierta (entre el marcador y su freno)
+//   ventana   se abre en el marcador, se sella y queda en cola: es irreversible.
+//             El freno no la cierra; solo marca dónde dejó de caer la entropía.
+//   freno     primer nodo con τC ≤ 0 después del marcador (dato de la ventana)
+//   cola      ventanas abiertas de una zona, una por marcador, sin fusionarse
+//   en proceso  caída de 1 o 2 nodos aún sin marcador
+//   verdadero positivo  primera liberación en la zona después del marcador
+//   sin confirmación    la ventana cumple 90 días sin liberación en su zona
 //   cálculo ciego       cada nodo usa solo registros de su instante o anteriores
 // =====================================================================
 
@@ -55,15 +60,26 @@ export interface MarcadorZona {
   liberacionTrasFreno: { tMs: number; mag: number; place: string } | null;
 }
 
+export interface EnProceso {
+  zona: string;
+  latMin: number;
+  latMax: number;
+  lonMin: number;
+  lonMax: number;
+  inicioMs: number;
+  nodos: NodoZona[];
+}
+
 export interface ResultadoZonas {
   actualizadoMs: number;
+  enProceso?: EnProceso[];
   fuentes: Record<string, number | string>;
   eventos: number;
   zonasConNodos: number;
   marcadores: MarcadorZona[];
 }
 
-export const REGLA = { MAG_LIBERACION: 4.5, NODOS_MARCADOR: 3, PASO_MAG: 0.1, REGISTRO_DIAS: 90 } as const;
+export const REGLA = { MAG_LIBERACION: 4.5, NODOS_MARCADOR: 3, PASO_MAG: 0.1, REGISTRO_DIAS: 90, VIGENCIA_DIAS: 90 } as const;
 
 const FEED = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/';
 
@@ -217,6 +233,7 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
     else porZona.set(k, [e]);
   }
   const marcadores: MarcadorZona[] = [];
+  const enProceso: EnProceso[] = [];
   porZona.forEach((evs, k) => {
     const [la, lo] = k.split(',').map(Number);
     const zona = {
@@ -281,9 +298,9 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
         }
       } else if (tau !== null) {
         if (abierto) {
+          // freno: la ventana deja de acumular nodos, pero sigue abierta en la cola
           abierto.nodos.push(nodo);
           abierto.frenoMs = e.tMs;
-          abierto.enCurso = false;
           abierto = null;
         }
         caida = [];
@@ -291,29 +308,15 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
 
       if (e.mag >= REGLA.MAG_LIBERACION) {
         const lib = { tMs: e.tMs, mag: e.mag, place: e.place };
-        // Verdadero positivo: la ventana estaba abierta al llegar este nodo
-        if (abiertoAntes && e.tMs > abiertoAntes.marcadorMs) {
-          abiertoAntes.liberacionPosterior = lib;
-          if (abiertoAntes.frenoMs === null || abiertoAntes.frenoMs === e.tMs) abiertoAntes.frenoMs = e.tMs;
-          abiertoAntes.enCurso = false;
-        }
-        if (abierto) {
-          abierto.enCurso = false;
-          abierto = null;
-        }
-        // Ventanas ya frenadas de la zona: se anota la primera liberación posterior al freno
+        // Verdadero positivo para cada ventana de la cola de esta zona abierta antes de este instante
         for (const m of marcadores) {
-          if (
-            m.zona === nombre &&
-            m !== abiertoAntes &&
-            !m.liberacionPosterior &&
-            !m.liberacionTrasFreno &&
-            m.frenoMs !== null &&
-            e.tMs > m.frenoMs
-          ) {
-            m.liberacionTrasFreno = lib;
+          if (m.zona === nombre && !m.liberacionPosterior && e.tMs > m.marcadorMs) {
+            m.liberacionPosterior = lib;
+            m.enCurso = false;
           }
         }
+        if (abierto && abierto.frenoMs === null && abierto.marcadorMs < e.tMs) abierto.frenoMs = e.tMs;
+        abierto = null;
         acc = new Map();
         total = 0;
         sPrev = null;
@@ -322,9 +325,16 @@ export function calcularZonas(eventos: UsgsEvent[], fuentes: ResultadoZonas['fue
       }
       sPrev = s;
     }
+    if (!abierto && caida.length > 0 && caida.length < REGLA.NODOS_MARCADOR) {
+      enProceso.push({ zona: nombre, ...zona, inicioMs: caida[0].tMs, nodos: [...caida] });
+    }
   });
+  const vence = REGLA.VIGENCIA_DIAS * 86400000;
+  for (const m of marcadores) {
+    if (!m.liberacionPosterior) m.enCurso = nowMs - m.marcadorMs <= vence;
+  }
   marcadores.sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs);
-  return { actualizadoMs: nowMs, fuentes, eventos: eventos.length, zonasConNodos: porZona.size, marcadores };
+  return { actualizadoMs: nowMs, fuentes, eventos: eventos.length, zonasConNodos: porZona.size, marcadores, enProceso };
 }
 
 // =====================================================================
@@ -349,9 +359,10 @@ export function fusionarRegistro(
   previo: VentanaSellada[],
   res: ResultadoZonas
 ): VentanaSellada[] {
-  const limite = res.actualizadoMs - REGLA.REGISTRO_DIAS * 86400000;
   const mapa = new Map<string, VentanaSellada>();
-  for (const v of previo) if (v.marcadorMs >= limite) mapa.set(v.clave, { ...v, enSerie: false });
+  // se conserva 30 días más allá de la vigencia, para ver su resultado
+  const limiteReg = res.actualizadoMs - (REGLA.VIGENCIA_DIAS + 30) * 86400000;
+  for (const v of previo) if (v.marcadorMs >= limiteReg) mapa.set(v.clave, { ...v, enSerie: false });
   for (const m of res.marcadores) {
     const clave = claveVentana(m);
     const v = mapa.get(clave);
@@ -366,16 +377,19 @@ export function fusionarRegistro(
       continue;
     }
     // el estado solo avanza; nada sellado retrocede
-    const yaCerrada = !v.enCurso || v.liberacionPosterior !== null;
     mapa.set(clave, {
       ...v,
       enSerie: true,
-      nodos: m.nodos,
-      enCurso: yaCerrada ? false : m.enCurso,
+      nodos: m.nodos.length >= v.nodos.length ? m.nodos : v.nodos,
       frenoMs: v.frenoMs ?? m.frenoMs,
-      liberacionPosterior: v.liberacionPosterior ?? (yaCerrada && v.frenoMs !== null ? null : m.liberacionPosterior),
-      liberacionTrasFreno: v.liberacionTrasFreno ?? m.liberacionTrasFreno
+      liberacionPosterior: v.liberacionPosterior ?? m.liberacionPosterior,
+      liberacionTrasFreno: null,
+      enCurso: v.liberacionPosterior || m.liberacionPosterior ? false : m.enCurso
     });
+  }
+  const vence = REGLA.VIGENCIA_DIAS * 86400000;
+  for (const v of mapa.values()) {
+    if (!v.liberacionPosterior) v.enCurso = res.actualizadoMs - v.marcadorMs <= vence;
   }
   return Array.from(mapa.values()).sort(
     (a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs

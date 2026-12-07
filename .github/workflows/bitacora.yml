@@ -1,0 +1,35 @@
+name: Bitácora de intervenciones
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Cadena SHA-256 íntegra
+        run: node scripts/bitacora.mjs verificar
+      - name: El PR que cambia archivos agrega su entrada
+        if: github.event_name == 'pull_request'
+        run: |
+          BASE=${{ github.event.pull_request.base.sha }}
+          CAMBIOS=$(git diff --name-only "$BASE" HEAD | grep -v '^BITACORA.md$' || true)
+          if [ -n "$CAMBIOS" ] && ! git diff --name-only "$BASE" HEAD | grep -q '^BITACORA.md$'; then
+            echo "Este PR cambia archivos sin agregar su entrada en BITACORA.md:"
+            echo "$CAMBIOS"
+            exit 1
+          fi
+          # solo se permite agregar al final: el texto previo debe quedar idéntico
+          git show "$BASE:BITACORA.md" > /tmp/previa.md 2>/dev/null || exit 0
+          head -c "$(wc -c < /tmp/previa.md)" BITACORA.md | cmp -s - /tmp/previa.md || {
+            echo "BITACORA.md: se modificaron entradas existentes; solo se permite agregar al final."
+            exit 1
+          }

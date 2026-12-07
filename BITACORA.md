@@ -1,0 +1,145 @@
+# Bitácora de intervenciones · GeoSigma / GEO-
+
+Registro obligatorio de cada intervención sobre este repositorio, hecha por una persona o por cualquier modelo de IA (Claude, Copilot, Gemini/AI Studio u otro).
+
+**Reglas**
+
+1. Toda intervención que cambie archivos del repositorio agrega UNA entrada al final de este archivo, en el mismo commit o PR.
+2. La entrada se agrega solo con `node scripts/bitacora.mjs agregar entrada.json`; nunca se edita a mano una entrada existente.
+3. Campos: fecha, solicitante, agente, solicitud (lo que pidió el solicitante), estado previo (cómo estaba antes), intervención entregada (qué se cambió y cómo), referencia (PR, commit).
+4. Cada entrada lleva el hash SHA-256 de la anterior y el suyo propio. Cambiar o borrar cualquier entrada rompe la cadena.
+5. `node scripts/bitacora.mjs verificar` comprueba la cadena. El workflow `bitacora.yml` la verifica en cada push y PR, y rechaza un PR que cambie archivos sin agregar su entrada.
+
+**Sello**: hash = SHA-256 (UTF-8) del bloque de la entrada, desde su línea de título hasta su línea "Hash previo" inclusive, con saltos de línea \n. La primera entrada usa 64 ceros como hash previo.
+
+Las intervenciones anteriores al PR #3 (2026-12-04) no quedaron registradas aquí.
+
+## 0001 · 2026-12-04 09:54 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Que la app nativa se actualice sola con cada commit de AI Studio, sin reinstalar.
+- Estado previo: El APK empaquetaba el código; cada cambio exigía descargar e instalar otro APK. El workflow de GitHub Pages fallaba porque Pages no estaba activado.
+- Intervención entregada: El APK carga la app desde GitHub Pages (server.url) con pantalla sin conexión; el aviso de APK nuevo solo aparece en el APK empaquetado antiguo; android.yml recompila solo si cambia la parte nativa; se quitó enablement de deploy-pages.yml.
+- Referencia: PR #3 · merge a07d962
+- Hash previo: 0000000000000000000000000000000000000000000000000000000000000000
+- Hash: 6427d13ecddc8f36f3f30c1548f7f9a074322c196c9743cd3c373bc1262e26f7
+
+## 0002 · 2026-12-04 12:22 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Ventana prospectiva por cuadrante con prerregistro y control de verdaderos/falsos positivos.
+- Estado previo: Prerregistros borrados 48 h después del cierre; match por celda de 5° o 320 km.
+- Intervención entregada: Campo de fragilidad por ciclo USGS, sello FNV-1a, p0 y ganancia, radio 350 km, bitácora permanente. (Retirado después en #7 por usar reglas probabilísticas no solicitadas.)
+- Referencia: PR #4 · merge e08dc87
+- Hash previo: 6427d13ecddc8f36f3f30c1548f7f9a074322c196c9743cd3c373bc1262e26f7
+- Hash: 1b20203a36edf0c393e757538290b83d8ed416be49b58027a8c48ddccb35fb46
+
+## 0003 · 2026-12-06 13:23 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Quitar de la app toda regla probabilística o heurística no solicitada; registros USGS sin etiquetas; cálculos TCDS visibles.
+- Estado previo: Fecha probable, minuto cero, rangos, magnitud proyectada, p0, porcentajes, panel de métricas heurísticas, tabla de riesgo y aviso de alerta en la app.
+- Intervención entregada: Panel izquierdo de registros USGS en orden de actualización; panel TCDS con valores del marco y pipeline H–LI a 80 dígitos; retiro de todo lo prospectivo heurístico.
+- Referencia: PR #7 · merge 3ad7e8f
+- Hash previo: 1b20203a36edf0c393e757538290b83d8ed416be49b58027a8c48ddccb35fb46
+- Hash: 7195bcecc6a5cd2fc730f9849256f9d6121bc61f8b53b01e10c1c77d955878f4
+
+## 0004 · 2026-12-06 13:46 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: φ es variable en [0,1]; no usar el valor 1.618 ni la variante con sombrero.
+- Estado previo: El panel fijaba φ = (1+√5)/2 y sus derivados.
+- Intervención entregada: Panel solo con la LBCU, sus rangos y despejes (τC = φ/(Q·Σ)), regla del cero antes de dividir.
+- Referencia: PR #8 · merge e57f04f
+- Hash previo: 7195bcecc6a5cd2fc730f9849256f9d6121bc61f8b53b01e10c1c77d955878f4
+- Hash: 363fc4258f69a4f35f4d2241a80386264d80409d52dbf9d647873fcb20d32e65
+
+## 0005 · 2026-12-06 14:15 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Usar USGS 30 d y 7 d (QuakeML, CSV, GeoJSON) como serie temporal con refresco y cálculo determinista por zona; después: conservar todos los registros de todas las fuentes.
+- Estado previo: Sin cálculo por zona.
+- Intervención entregada: Motor por celda de 5°: Σ = 1 − H_norm desde la última liberación (M ≥ 4.5), τC = ΔΣ, marcador de 3 nodos; todos los registros de todas las fuentes, un nodo por instante (dt = 0 entre registros del mismo tiempo).
+- Referencia: PR #9 · merge ca4f7e5
+- Hash previo: 363fc4258f69a4f35f4d2241a80386264d80409d52dbf9d647873fcb20d32e65
+- Hash: abf2fa60584cc1144cedebb451754537d5dbb8bb73fd46d4811933dc7a896f17
+
+## 0006 · 2026-12-06 14:32 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Ventana de fragilidad tectónica, verdadero positivo, registro de 3 meses y serie de arranque en JSON.
+- Estado previo: Solo feeds de 30 y 7 días.
+- Intervención entregada: Serie de arranque USGS 90 d (GeoJSON + CSV + QuakeML) generada en cada despliegue y a diario; panel con ventanas y verdaderos positivos; borde de celdas en el globo.
+- Referencia: PR #10 · merge 410379b
+- Hash previo: abf2fa60584cc1144cedebb451754537d5dbb8bb73fd46d4811933dc7a896f17
+- Hash: 25d1c0860e4617f8975ff01ec417bebe2750dd5870d0b179df326b3a9bc08683
+
+## 0007 · 2026-12-06 14:47 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Globo protagonista con solo las ventanas, sin eventos pasados.
+- Estado previo: El globo mostraba los eventos USGS como marcadores.
+- Intervención entregada: Sin marcadores de eventos; ventanas con borde y relleno por estado; costas y halo más nítidos; fallas y anillo focal atenuados.
+- Referencia: PR #11 · merge b66a814
+- Hash previo: 25d1c0860e4617f8975ff01ec417bebe2750dd5870d0b179df326b3a9bc08683
+- Hash: 2ddb40db881b58782000935cd539d8b837efc4f7efcb849ab2a795e9de56ab55
+
+## 0008 · 2026-12-06 14:49 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Registrar clima espacial y efemérides en toda la ventana sin influir en el cálculo.
+- Estado previo: NOAA se descargaba solo para el Ψ heurístico retirado.
+- Intervención entregada: Registro Kp (GFZ + NOAA), Dst y viento solar (NOAA) y efemérides (días desde J2000 mod períodos), mostrado en cada ventana sin entrar al cálculo.
+- Referencia: PR #12 · merge 331b1c9
+- Hash previo: 2ddb40db881b58782000935cd539d8b837efc4f7efcb849ab2a795e9de56ab55
+- Hash: 21f0fdd90e9eddb6e2381dfdc96f8563cac666f8e952fe1cd8473ee4f938d1ba
+
+## 0009 · 2026-12-06 14:58 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Avisos en el teléfono.
+- Estado previo: Sin notificaciones.
+- Intervención entregada: Notificaciones locales de ventana abierta y verdadero positivo; permiso POST_NOTIFICATIONS; android.yml a Node 24.
+- Referencia: PR #13 · merge 6d0ec6a
+- Hash previo: 21f0fdd90e9eddb6e2381dfdc96f8563cac666f8e952fe1cd8473ee4f938d1ba
+- Hash: b61267c2d9a7c60bdba4979a73db4183975f9e413bd21894f228952988b5f909
+
+## 0010 · 2026-12-06 19:28 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Cotejar verdaderos positivos con su ventana y mostrar su duración.
+- Estado previo: Cualquier M ≥ 4.5 posterior al marcador contaba como verdadero positivo.
+- Intervención entregada: Verdadero positivo restringido a la ventana antes de su freno; duración de cada ventana. NOTA: el cierre de la ventana por freno resultó contrario a la premisa y se corrige en la entrada 0013.
+- Referencia: PR #14 · merge 59b4fef
+- Hash previo: b61267c2d9a7c60bdba4979a73db4183975f9e413bd21894f228952988b5f909
+- Hash: 38ef46a650e39e49c8723fa036fc601c0392e7078a73eb71a9acf7a99b7a9c28
+
+## 0011 · 2026-12-06 20:21 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Refrescar USGS cada 10 minutos, sin mover otra cosa.
+- Estado previo: Registros cada 30 min y zonas cada 15 min.
+- Intervención entregada: Ambos refrescos a 10 min.
+- Referencia: PR #15 · merge e5fbe7c
+- Hash previo: 38ef46a650e39e49c8723fa036fc601c0392e7078a73eb71a9acf7a99b7a9c28
+- Hash: e80c87b6604c6496c4fa79fd43c97e8d45320396a99d5e534cd89e4b47365809
+
+## 0012 · 2026-12-06 20:30 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Verificar que no se deforme nada: las ventanas abiertas desaparecieron.
+- Estado previo: Al recalcular sobre la ventana móvil de 90 días y con las revisiones de USGS, 26 de 226 ventanas dejaban de existir.
+- Intervención entregada: Anclaje de la acumulación en la primera liberación de cada zona; registro sellado de 90 días en el dispositivo con estado que solo avanza; origen prospectivo/retrospectivo.
+- Referencia: PR #16 · merge 6d85002
+- Hash previo: e80c87b6604c6496c4fa79fd43c97e8d45320396a99d5e534cd89e4b47365809
+- Hash: 89109ff45541a36e7a33d20ba8213e6b46c3e33fc31cef211dc5b72e9677ab76
+
+## 0013 · 2026-12-06 20:45 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: La ventana abierta es irreversible: el freno no la cierra; cola de ventanas por orden de apertura sin superponerse; en proceso hasta el marcador; verdadero positivo cuando la realidad lo confirme; bitácora obligatoria con hash para todo agente.
+- Estado previo: El freno cerraba la ventana (PR #14) y solo contaba como verdadero positivo un M ≥ 4.5 antes del freno; sin bitácora.
+- Intervención entregada: El freno queda como dato de la ventana; la ventana sigue en cola hasta su primera liberación en la zona (verdadero positivo) o hasta 90 días (sin confirmación); lista en proceso (1–2 nodos); cola en orden de apertura; BITACORA.md con cadena SHA-256, scripts/bitacora.mjs, workflow bitacora.yml e instrucciones para agentes.
+- Referencia: PR #17
+- Hash previo: 89109ff45541a36e7a33d20ba8213e6b46c3e33fc31cef211dc5b72e9677ab76
+- Hash: d296ae407a31fbe705269890d750527052101a55e979f021ad1c3e3c9cca5a78
