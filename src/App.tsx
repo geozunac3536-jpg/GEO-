@@ -1406,7 +1406,7 @@ export default function App() {
     prevSnapshotsRef.current = new Map();
     setLoading(true);
     fetchData(sourceMode);
-    const interval = setInterval(() => fetchData(sourceMode), 30 * 60 * 1000); // Actualizar cada 30 minutos
+    const interval = setInterval(() => fetchData(sourceMode), 10 * 60 * 1000); // Actualizar cada 10 minutos
     return () => clearInterval(interval);
   }, [sourceMode]);
 
