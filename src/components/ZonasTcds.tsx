@@ -4,22 +4,35 @@ import {
   calcularZonas,
   fetchUsgsUnion,
   fusionarRegistro,
-  falsosNegativos,
+  extraerMatchesSellados,
+  emitirVeredictoRefresh,
   magMaxVentana,
   lugarVentana,
   REGLA,
   ResultadoZonas,
   MarcadorZona,
-  EvaluacionMatchTCDS,
-  VentanaSellada
+  EstadoEvaluacionTCDS,
+  VentanaSellada,
+  VeredictoRefreshTCDS,
+  ClimaRegistro
 } from '../tcdsZonas';
 
-const CLAVE_REGISTRO = 'geosigma_registro_ventanas_v1';
+// Registro de clima espacial y efemérides: contexto, no entra al cálculo.
+export type { ClimaRegistro } from '../tcdsZonas';
+
+// Arranque limpio v2: registro sellado, inicio de monitoreo y cola acotada de veredictos.
+const CLAVE_REGISTRO = 'geosigma_registro_ventanas_v2';
+const CLAVE_INICIO = 'geosigma_inicio_monitoreo_v2';
+const CLAVE_VEREDICTOS = 'geosigma_veredictos_refresh_v2';
+const MAX_VEREDICTOS = 50;
+
 function leerRegistro(): VentanaSellada[] {
   try {
     const raw = localStorage.getItem(CLAVE_REGISTRO);
     return raw
-      ? (JSON.parse(raw) as VentanaSellada[]).filter((v) => Boolean(v && v.proyeccionSellada && v.evaluacionMatch))
+      ? (JSON.parse(raw) as VentanaSellada[]).filter((v) =>
+          Boolean(v && v.proyeccionSellada && v.evaluacionMatch && v.evaluacionMatch.ordenEntropico)
+        )
       : [];
   } catch {
     return [];
@@ -32,17 +45,49 @@ function guardarRegistro(v: VentanaSellada[]) {
     /* almacenamiento no disponible */
   }
 }
-import { avisarCambios } from '../avisos';
-
-// Registro de clima espacial y efemérides: contexto, no entra al cálculo.
-export interface ClimaRegistro {
-  generadoUtc: string;
-  fuentes: Record<string, number | string>;
-  efemerides: { epoca: string; periodos_dias: { sinodico: number; anomalistico: number; solar: number } };
-  kp: [number, number][];
-  dst: [number, number][];
-  viento: [number, number, number][];
+function leerInicioMonitoreo(): number | null {
+  try {
+    const raw = localStorage.getItem(CLAVE_INICIO);
+    const n = raw === null ? NaN : Number(raw);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
 }
+function guardarInicioMonitoreo(ms: number) {
+  try {
+    localStorage.setItem(CLAVE_INICIO, String(ms));
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
+function leerVeredictos(): VeredictoRefreshTCDS[] {
+  try {
+    const raw = localStorage.getItem(CLAVE_VEREDICTOS);
+    const lista = raw ? (JSON.parse(raw) as VeredictoRefreshTCDS[]) : [];
+    return Array.isArray(lista) ? lista : [];
+  } catch {
+    return [];
+  }
+}
+function guardarVeredictos(lista: VeredictoRefreshTCDS[]) {
+  try {
+    localStorage.setItem(CLAVE_VEREDICTOS, JSON.stringify(lista.slice(-MAX_VEREDICTOS)));
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
+// huella por ventana: estado y acta sellada (para saber si cambió algo entre refrescos)
+const huellaRegistro = (reg: VentanaSellada[]) =>
+  new Map(reg.map((v) => [v.clave, `${v.evaluacionMatch.estado}|${v.actaMatchSellada?.sha256Match ?? ''}`]));
+function registroCambio(a: VentanaSellada[], b: VentanaSellada[]): boolean {
+  const ha = huellaRegistro(a);
+  const hb = huellaRegistro(b);
+  if (ha.size !== hb.size) return true;
+  for (const [k, x] of hb) if (ha.get(k) !== x) return true;
+  return false;
+}
+import { avisarCambios } from '../avisos';
 
 let climaCache: ClimaRegistro | null = null;
 async function cargarClima(nowMs: number): Promise<ClimaRegistro | null> {
@@ -98,19 +143,56 @@ export function useZonasTcds() {
     const correr = async () => {
       setCargando(true);
       const now = Date.now();
-      const [{ eventos, fuentes }, c] = await Promise.all([fetchUsgsUnion(now), cargarClima(now)]);
+      const [{ eventos, eventosCrudos, fuentes }, c] = await Promise.all([fetchUsgsUnion(now), cargarClima(now)]);
       if (vivo) {
         setClima(c);
-        const calc = calcularZonas(eventos, fuentes, now);
-        // sin datos de USGS no se toca el registro sellado
-        const registro =
-          eventos.length > 0 ? fusionarRegistro(leerRegistro(), calc, (t) => contexto(c, t)) : leerRegistro();
-        if (eventos.length > 0) guardarRegistro(registro);
+        const calc = calcularZonas(eventos, fuentes, now, eventosCrudos);
+        const fronteraHistoricaMs = calc.fronteraHistoricaMs ?? now - REGLA.REGISTRO_DIAS * 86400000;
+        const anclaDia30Ms = calc.anclaDia30Ms ?? fronteraHistoricaMs + 30 * 86400000;
+        const previo = leerRegistro();
+        const veredictos = leerVeredictos();
+        const ultimoVeredictoPrevio = veredictos.length > 0 ? veredictos[veredictos.length - 1] : null;
+        let inicioMonitoreoMs = leerInicioMonitoreo();
+        let registro = previo;
+        let veredictoGlobal: VeredictoRefreshTCDS | undefined = ultimoVeredictoPrevio ?? undefined;
+        // sin datos de USGS no se toca el registro sellado ni se emite veredicto
+        if (eventos.length > 0) {
+          if (inicioMonitoreoMs === null) {
+            inicioMonitoreoMs = now;
+            guardarInicioMonitoreo(now);
+          }
+          registro = fusionarRegistro(previo, calc, (t) => contexto(c, t), c);
+          guardarRegistro(registro);
+          const ultimoEventoUsgsMs = eventos.reduce((x, e) => Math.max(x, e.tMs), 0);
+          const emitir =
+            ultimoVeredictoPrevio === null ||
+            ultimoEventoUsgsMs > ultimoVeredictoPrevio.ultimoEventoUsgsMs ||
+            registroCambio(previo, registro);
+          if (emitir) {
+            veredictoGlobal = emitirVeredictoRefresh(
+              previo,
+              registro,
+              ultimoVeredictoPrevio,
+              now,
+              fronteraHistoricaMs,
+              anclaDia30Ms,
+              inicioMonitoreoMs,
+              ultimoEventoUsgsMs
+            );
+            guardarVeredictos([...veredictos, veredictoGlobal]);
+          }
+        }
         const r: ResultadoZonas = {
           ...calc,
           marcadores: registro,
+          fronteraHistoricaMs,
+          anclaDia30Ms,
+          inicioMonitoreoMs: inicioMonitoreoMs ?? undefined,
+          veredictoGlobal,
+          matchesSellados: extraerMatchesSellados(registro),
+          frenadasDisipadas: registro.filter((v) => v.evaluacionMatch.estado === 'FRENADA_DISIPADA'),
           falsosPositivos: registro.filter((v) => v.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO'),
-          falsosNegativos: falsosNegativos(registro, calc.liberaciones ?? [])
+          falsosNegativos: []
         };
         setRes(r);
         if (eventos.length > 0) void avisarCambios(r);
@@ -145,15 +227,18 @@ const Marcador: React.FC<{
   const ult = m.nodos[m.nodos.length - 1];
   const ps = m.proyeccionSellada;
   const ev = m.evaluacionMatch;
-  const etiqueta: Record<EvaluacionMatchTCDS['estado'], string> = {
-    PENDIENTE_EN_VENTANA: 'Ventana abierta · sellada',
-    MATCH_VERIFICADO: 'Match verificado (VP)',
-    LIBERACION_FUERA_DE_HORIZONTE: 'Liberación fuera de horizonte',
-    EXPIRADA_FALSO_POSITIVO: 'Expirada sin liberación (FP)'
+  const acta = m.actaMatchSellada ?? null;
+  const etiqueta: Record<EstadoEvaluacionTCDS, string> = {
+    PENDIENTE_EN_VENTANA: 'Activa · irreversible (en seguimiento)',
+    MATCH_VERIFICADO: 'Match positivo · sellado (VP)',
+    FRENADA_DISIPADA: 'Orden de frenado · disipada (no FP)',
+    LIBERACION_FUERA_DE_HORIZONTE: 'Liberación fuera de radio',
+    EXPIRADA_FALSO_POSITIVO: 'Match de falso positivo · sellado (FP)'
   };
-  const colorEstado: Record<EvaluacionMatchTCDS['estado'], string> = {
+  const colorEstado: Record<EstadoEvaluacionTCDS, string> = {
     PENDIENTE_EN_VENTANA: 'text-sky-400',
     MATCH_VERIFICADO: 'text-teal-400',
+    FRENADA_DISIPADA: 'text-violet-400',
     LIBERACION_FUERA_DE_HORIZONTE: 'text-amber-400',
     EXPIRADA_FALSO_POSITIVO: 'text-rose-400'
   };
@@ -207,10 +292,19 @@ const Marcador: React.FC<{
             {ev.errorMagnitud}
           </div>
         )}
-        {m.frenoMs && (
-          <div>
-            Freno (τC ≤ 0) {utc(m.frenoMs)} · la caída duró {dur(m.frenoMs - m.inicioMs)} · la ventana sigue sellada
+        {ev.estado === 'FRENADA_DISIPADA' ? (
+          <div className="text-violet-400">
+            Orden de frenado · frenó (τC ≤ 0) {m.frenoMs !== null ? utc(m.frenoMs) : '—'}
+            {m.frenoMs !== null ? ` · la caída duró ${dur(m.frenoMs - m.inicioMs)}` : ''}
+            {ev.disipacionExterna &&
+              ` · liberación concomitante en otra zona: ${ev.disipacionExterna.zonaExterna} · M ${ev.disipacionExterna.mag.toFixed(1)} · ${utc(ev.disipacionExterna.tMs)} · ${ev.disipacionExterna.place}`}
           </div>
+        ) : (
+          m.frenoMs !== null && (
+            <div>
+              Freno (τC ≤ 0) {utc(m.frenoMs)} · la caída duró {dur(m.frenoMs - m.inicioMs)}
+            </div>
+          )
         )}
         <div>
           Último nodo {ult ? utc(ult.tMs) : '—'} · Σ {f6(ult?.sigma ?? null)} · τC {f6(ult?.tauC ?? null)} · {m.nodos.length} nodos
@@ -222,6 +316,52 @@ const Marcador: React.FC<{
           </div>
         )}
       </div>
+      {acta && (
+        <div
+          className={`font-mono text-[10px] border-l pl-2 space-y-0.5 ${
+            acta.tipoMatch === 'MATCH_POSITIVO_VERIFICADO' ? 'border-teal-400' : 'border-rose-400'
+          } text-[var(--text-dim)]`}
+        >
+          <div className="text-[var(--text-main)] font-semibold">Acta de Match Sellada · {acta.tipoMatch}</div>
+          <div>
+            Resolución {acta.tResolucionUtc} · sha256Match {acta.sha256Match.slice(0, 16)} · prerregistro{' '}
+            {acta.sha256Prerregistro.slice(0, 16)}
+          </div>
+          {acta.tipoMatch === 'MATCH_POSITIVO_VERIFICADO' && acta.certezaMatch !== null && (
+            <div>
+              Certeza del match: {(acta.certezaMatch * 100).toFixed(1)}%
+              {ev.conformidadesMatch &&
+                ` · espacial ${ev.conformidadesMatch.espacial} · magnitud ${ev.conformidadesMatch.magnitud} · temporal ${ev.conformidadesMatch.temporal}`}
+            </div>
+          )}
+          {acta.tipoMatch === 'MATCH_FALSO_POSITIVO' && (
+            <div>Ventana abierta e irreversible vencida sin sismo liberador</div>
+          )}
+          <div>Clima espacial sellado en la resolución (no influye en el cálculo):</div>
+          {acta.climaEspacialEnResolucion.disponible ? (
+            <>
+              <div>
+                Kp {acta.climaEspacialEnResolucion.kp ? acta.climaEspacialEnResolucion.kp.valor : '—'} · Dst (nT){' '}
+                {acta.climaEspacialEnResolucion.dstNt ? acta.climaEspacialEnResolucion.dstNt.valor : '—'}
+              </div>
+              <div>
+                Viento solar (km/s · p/cm³){' '}
+                {acta.climaEspacialEnResolucion.vientoSolar
+                  ? `${acta.climaEspacialEnResolucion.vientoSolar.velocidadKms} · ${acta.climaEspacialEnResolucion.vientoSolar.densidadProtonesCm3}`
+                  : '—'}
+              </div>
+              <div>
+                Ciclos J2000 (sinódico · anomalístico · solar){' '}
+                {acta.climaEspacialEnResolucion.ciclosJ2000Dias
+                  ? `${acta.climaEspacialEnResolucion.ciclosJ2000Dias.sinodico} · ${acta.climaEspacialEnResolucion.ciclosJ2000Dias.anomalistico} · ${acta.climaEspacialEnResolucion.ciclosJ2000Dias.solar}`
+                  : '—'}
+              </div>
+            </>
+          ) : (
+            <div>Sin registro de clima espacial disponible en {acta.climaEspacialEnResolucion.tReferenciaUtc}</div>
+          )}
+        </div>
+      )}
       <div className="font-mono text-[10px] text-[var(--text-dim)] border-l border-[var(--border)] pl-2 space-y-0.5">
         <div>En el marcador · registro, no entra al cálculo:</div>
         {contexto(clima, m.marcadorMs).map((l, i) => (
@@ -277,22 +417,25 @@ export function ZonasTcds({
   onLocate?: (lat: number, lon: number) => void;
 }) {
   const nowMs = res?.actualizadoMs ?? Date.now();
+  // clasificación mutuamente excluyente por evaluacionMatch.estado: 5 listas = res.marcadores.length
+  const deEstado = (e: EstadoEvaluacionTCDS) => res?.marcadores.filter((m) => m.evaluacionMatch.estado === e) ?? [];
   // cola: en el orden en que se abrieron (marcador más antiguo primero)
-  // clasificación mutuamente excluyente por evaluacionMatch.estado
-  const cola = (res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'PENDIENTE_EN_VENTANA') ?? []).slice().sort((a, b) => a.marcadorMs - b.marcadorMs);
-  const vp = (res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'MATCH_VERIFICADO') ?? [])
-    .slice()
-    .sort((a, b) => (b.liberacionPosterior?.tMs ?? 0) - (a.liberacionPosterior?.tMs ?? 0));
-  const fueraDeHorizonte = (
-    res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'LIBERACION_FUERA_DE_HORIZONTE') ?? []
-  )
+  const cola = deEstado('PENDIENTE_EN_VENTANA').slice().sort((a, b) => a.marcadorMs - b.marcadorMs);
+  const vp = deEstado('MATCH_VERIFICADO')
     .slice()
     .sort((a, b) => (b.liberacionPosterior?.tMs ?? 0) - (a.liberacionPosterior?.tMs ?? 0));
   const vpProsp = vp.filter((m) => (m as VentanaSellada).origen === 'prospectivo').length;
-  const fp = (res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO') ?? [])
+  const vpRetro = vp.filter((m) => (m as VentanaSellada).origen === 'retrospectivo').length;
+  const frenadas = deEstado('FRENADA_DISIPADA')
+    .slice()
+    .sort((a, b) => (b.frenoMs ?? 0) - (a.frenoMs ?? 0));
+  const fueraDeHorizonte = deEstado('LIBERACION_FUERA_DE_HORIZONTE')
+    .slice()
+    .sort((a, b) => (b.liberacionPosterior?.tMs ?? 0) - (a.liberacionPosterior?.tMs ?? 0));
+  const fp = deEstado('EXPIRADA_FALSO_POSITIVO')
     .slice()
     .sort((a, b) => b.proyeccionSellada.ventanaVencimientoMs - a.proyeccionSellada.ventanaVencimientoMs);
-  const fn = (res?.falsosNegativos ?? []).slice().sort((a, b) => b.tMs - a.tMs);
+  const vg = res?.veredictoGlobal;
   const proceso = res?.enProceso ?? [];
   return (
     <div>
@@ -333,14 +476,43 @@ export function ZonasTcds({
           <div>{cargando ? 'Cargando USGS…' : 'Sin datos'}</div>
         )}
       </div>
+      <div className="px-3 py-2 border-b border-[var(--border)] font-mono text-[10px] text-[var(--text-dim)] space-y-0.5 bg-[var(--panel-muted)]">
+        <div className="text-[var(--text-main)] font-semibold">Veredicto Global Sellado del Refresh</div>
+        {vg ? (
+          <>
+            <div>
+              Ciclo #{vg.cicloRefresh} · ventana deslizante activa {vg.fronteraHistoricaUtc} → {vg.corteRefreshUtc} · corte
+              basal móvil {vg.anclaDia30Utc}
+            </div>
+            <div>
+              sha256VeredictoGlobal {vg.sha256VeredictoGlobal.slice(0, 16)} · encadenado a{' '}
+              {vg.sha256VeredictoPrevio ? vg.sha256VeredictoPrevio.slice(0, 16) : '— (primer veredicto)'}
+            </div>
+            <div>
+              Cambios en este refresh: {vg.cambiosEnEsteRefresh.nuevasIrreversibles.length} nuevas irreversibles ·{' '}
+              {vg.cambiosEnEsteRefresh.pasaronAFrenadoDisipado.length} pasaron a frenado disipado ·{' '}
+              {vg.cambiosEnEsteRefresh.nuevosMatchesPositivosSellados.length} nuevos match positivo sellados ·{' '}
+              {vg.cambiosEnEsteRefresh.nuevosMatchesFalsoPositivoSellados.length} nuevos match falso positivo sellados
+            </div>
+          </>
+        ) : (
+          <div>Sin veredicto emitido todavía</div>
+        )}
+      </div>
       <div className="grid grid-cols-3 sm:grid-cols-6 text-center border-b border-[var(--border)] py-1.5 gap-y-1">
         <div>
           <div className="font-mono text-base text-sky-400">{cola.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Abiertas</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Activas irreversibles</div>
         </div>
         <div>
           <div className="font-mono text-base text-teal-400">{vp.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Match VP ({vpProsp} prosp.)</div>
+          <div className="text-[9px] text-[var(--text-dim)]">
+            Match positivo ({`${vpProsp} prosp. · ${vpRetro} hist.`})
+          </div>
+        </div>
+        <div>
+          <div className="font-mono text-base text-violet-400">{frenadas.length}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Orden de frenado (no FP)</div>
         </div>
         <div>
           <div className="font-mono text-base text-amber-400">{fueraDeHorizonte.length}</div>
@@ -348,19 +520,15 @@ export function ZonasTcds({
         </div>
         <div>
           <div className="font-mono text-base text-rose-400">{fp.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Expiradas FP</div>
-        </div>
-        <div>
-          <div className="font-mono text-base text-orange-400">{fn.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Falsos negativos</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Match falso positivo</div>
         </div>
         <div>
           <div className="font-mono text-base text-[var(--text-main)]">{proceso.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">En proceso</div>
+          <div className="text-[9px] text-[var(--text-dim)]">En proceso (1–{REGLA.NODOS_MARCADOR - 1} nodos)</div>
         </div>
       </div>
       <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-sky-400">
-        Cola de ventanas abiertas · orden de apertura ({cola.length})
+        Activas irreversibles · orden de apertura ({cola.length})
       </div>
       {cola.map((m, i) => (
         <Marcador key={`c${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
@@ -379,7 +547,7 @@ export function ZonasTcds({
         </div>
       ))}
       <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-teal-400">
-        Match verificado · verdaderos positivos ({vp.length})
+        Match positivo · sellado (VP) ({vp.length})
       </div>
       {vp.map((m, i) => (
         <Marcador key={`v${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
@@ -392,22 +560,16 @@ export function ZonasTcds({
         <Marcador key={`fh${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
       ))}
       <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-rose-400">
-        Expiradas sin liberación · falsos positivos ({fp.length})
+        Match de falso positivo · sellado (FP) ({fp.length})
       </div>
       {fp.map((m, i) => (
         <Marcador key={`fp${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
       ))}
-      <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-orange-400">
-        Falsos negativos · M ≥ {REGLA.MAG_LIBERACION} sin ventana abierta antes en su zona ({fn.length})
+      <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-violet-400">
+        Orden de frenado · disipadas (FRENADA_DISIPADA) · no FP ({frenadas.length})
       </div>
-      {fn.map((l, i) => (
-        <div
-          key={`fn${i}`}
-          className="px-3 py-1.5 border-b border-[var(--border)] font-mono text-[10px] text-[var(--text-dim)] cursor-pointer hover:bg-[var(--panel-muted)]"
-          onClick={() => onLocate?.((l.latMin + l.latMax) / 2, (l.lonMin + l.lonMax) / 2)}
-        >
-          M {l.mag.toFixed(1)} · {utc(l.tMs)} · {l.place} · {l.zona}
-        </div>
+      {frenadas.map((m, i) => (
+        <Marcador key={`fd${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
       ))}
     </div>
   );
