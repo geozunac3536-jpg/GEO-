@@ -385,21 +385,19 @@ export default function App() {
   const ventanasGlobo = useMemo(
     () =>
       (zonasTcds.res?.marcadores ?? [])
+        // solo se dibujan PENDIENTE_EN_VENTANA ('abierta') y MATCH_VERIFICADO ('vp');
+        // FRENADA_DISIPADA, LIBERACION_FUERA_DE_HORIZONTE y EXPIRADA_FALSO_POSITIVO no se pintan
+        .filter(
+          (m) =>
+            m.evaluacionMatch?.estado === 'PENDIENTE_EN_VENTANA' || m.evaluacionMatch?.estado === 'MATCH_VERIFICADO'
+        )
         .map((m) => ({
           latMin: m.latMin,
           latMax: m.latMax,
           lonMin: m.lonMin,
           lonMax: m.lonMax,
-          estado: (m.evaluacionMatch?.estado === 'MATCH_VERIFICADO'
-            ? 'vp'
-            : m.enCurso && m.frenoMs !== null
-              ? 'freno'
-              : 'abierta') as 'abierta' | 'freno' | 'vp',
-          dibujar: m.evaluacionMatch?.estado === 'MATCH_VERIFICADO' || m.enCurso === true
+          estado: (m.evaluacionMatch.estado === 'MATCH_VERIFICADO' ? 'vp' : 'abierta') as 'abierta' | 'freno' | 'vp'
         }))
-        // EXPIRADA_FALSO_POSITIVO y LIBERACION_FUERA_DE_HORIZONTE no se dibujan como activas ni como vp
-        .filter((w) => w.dibujar)
-        .map(({ dibujar: _dibujar, ...w }) => w)
         // orden de dibujo: verdaderos positivos abajo, ventanas abiertas arriba
         .sort((a, b) => ['vp', 'freno', 'abierta'].indexOf(a.estado) - ['vp', 'freno', 'abierta'].indexOf(b.estado)),
     [zonasTcds.res]
@@ -793,20 +791,7 @@ export default function App() {
         zonas_en_ventana_24h: activeZones24h.length,
         zonas_fuera_de_ventana_24h: expiredZones.length
       },
-      zonas_tcds: zonasTcds.res
-        ? {
-            actualizado_utc: new Date(zonasTcds.res.actualizadoMs).toISOString(),
-            marcadores: zonasTcds.res.marcadores,
-            enProceso: zonasTcds.res.enProceso ?? [],
-            falsosPositivos: zonasTcds.res.marcadores.filter(
-              (m) => m.evaluacionMatch?.estado === 'EXPIRADA_FALSO_POSITIVO'
-            ),
-            falsosNegativos: zonasTcds.res.falsosNegativos ?? [],
-            eventos: zonasTcds.res.eventos,
-            eventosCrudos: zonasTcds.res.eventosCrudos ?? null,
-            fuentes: zonasTcds.res.fuentes
-          }
-        : null,
+      zonas_tcds: zonasTcds.res,
       zonas_activas_24h: activeZones24h,
       registros_pasados_fuera_ventana: expiredZones
     };
