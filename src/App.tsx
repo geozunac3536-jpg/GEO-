@@ -45,32 +45,17 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
-import { Globe3D, Globe3DHandle, ProspectiveQuadrantMarker } from './Globe3D';
-import {
-  FRAGILIDAD_CONFIG,
-  EMPTY_FIELD,
-  FragilityField,
-  FragilityCell,
-  CatalogEvent,
-  stepFragilityField,
-  baseRateP0,
-  sealOf,
-  certaintyStats
-} from './fragilidad';
+import { Globe3D, Globe3DHandle } from './Globe3D';
 import {
   DataSourceMode,
   OmniLang,
   OMNI_LABELS,
   OMNIKERNEL_CONFIG,
-  ProspectiveLiveMatch,
-  ProspectiveProjection,
   Region,
   TectonicData,
   Serie7dPoint,
-  computeProspectiveProjection,
   fetchOmniKernelLive,
-  fetchOmniKernelFirebase,
-  haversineKm
+  fetchOmniKernelFirebase
 } from './omnikernel';
 import { TcdsPanel } from './components/TcdsPanel';
 import { useZonasTcds } from './components/ZonasTcds';
@@ -405,41 +390,21 @@ export default function App() {
           latMax: m.latMax,
           lonMin: m.lonMin,
           lonMax: m.lonMax,
-          estado: (m.liberacionPosterior ? 'vp' : m.enCurso ? 'abierta' : 'freno') as 'abierta' | 'freno' | 'vp'
+          estado: (m.evaluacionMatch?.estado === 'MATCH_VERIFICADO'
+            ? 'vp'
+            : m.enCurso && m.frenoMs !== null
+              ? 'freno'
+              : 'abierta') as 'abierta' | 'freno' | 'vp',
+          dibujar: m.evaluacionMatch?.estado === 'MATCH_VERIFICADO' || m.enCurso === true
         }))
+        // EXPIRADA_FALSO_POSITIVO y LIBERACION_FUERA_DE_HORIZONTE no se dibujan como activas ni como vp
+        .filter((w) => w.dibujar)
+        .map(({ dibujar: _dibujar, ...w }) => w)
         // orden de dibujo: verdaderos positivos abajo, ventanas abiertas arriba
         .sort((a, b) => ['vp', 'freno', 'abierta'].indexOf(a.estado) - ['vp', 'freno', 'abierta'].indexOf(b.estado)),
     [zonasTcds.res]
   );
   const [prospectiveTab, setProspectiveTab] = useState<'critical' | 'all' | 'log'>('critical');
-
-  // --- Registro Matemático Prospectivo (Observacional, NO interviene en alarmas) ---
-  interface ZoneSnapshot {
-    n_eventos: number;
-    mag_max: number;
-    score_tcds: number;
-  }
-  interface ProspectiveLogEntry {
-    id: string;
-    timestamp: string;
-    nombre: string;
-    riskLevel: string;
-    tier: 1 | 2 | 3 | 4;
-    mag_max: number;
-    score_tcds: number;
-    ventana: string;
-    fechaProbable: string;
-    rangoFechas: string;
-    horizonLabel: string;
-    magProyectada: string;
-    formulaResumen: string;
-    deltaEventos: number;
-    deltaMag: number;
-    motivo: string;
-  }
-  const prevSnapshotsRef = useRef<Map<string, ZoneSnapshot>>(new Map());
-  const [zoneDeltas, setZoneDeltas] = useState<Record<string, { deltaEventos: number; deltaMag: number; deltaTcds: number }>>({});
-  const [prospectiveLog, setProspectiveLog] = useState<ProspectiveLogEntry[]>([]);
 
   // --- Filtros de Mapa ---
   const [filterMagMin, setFilterMagMin] = useState<number>(0);
@@ -514,387 +479,12 @@ export default function App() {
     return (Date.now() - ms) / 3600000 <= windowHours;
   };
 
-  const evaluateProspectiveRisk = (zone: Region): ProspectiveProjection => {
-    return computeProspectiveProjection({
-      score_tcds: zone.score_tcds,
-      mag_max: zone.mag_max,
-      profundidad_media_km: zone.profundidad_media_km,
-      n_eventos: zone.n_eventos,
-      estado: zone.estado,
-      psi: zone.psi,
-      b_local: zone.b_local,
-      latest_timestamp_utc: zone.latest_timestamp_utc,
-      historial: zone.historial,
-      globalB: data?.metricas.b_value
-    });
-  };
-
-  // --- Cola Forward de Preregistros Prospectivos (Preregistro -> Minuto Cero -> Match en Lista USGS) ---
-  interface ProspectivePreregMatch {
-    liveEventId: string;
-    liveRegion: string;
-    liveMag: number;
-    liveTimestampMs: number;
-    liveTimestampIso: string;
-    distKm: number;
-    deltaFromPreregMin: number;
-    deltaToZeroMin: number;
-    matchedAtIso: string;
-  }
-  interface ProspectivePreregEntry {
-    id: string;
-    quadrantKey: string;
-    quadrantLabel: string;
-    lat: number;
-    lng: number;
-    regionName: string;
-    tier: 1 | 2 | 3 | 4;
-    riskLevel: string;
-    preregistroMs: number;
-    preregistroIso: string;
-    anchorMs: number;
-    anchorIso: string;
-    minutoCeroMs: number;
-    minutoCeroIso: string;
-    windowEndMs: number;
-    fechaProbable: string;
-    rangoFechas: string;
-    horizonLabel: string;
-    magProyectada: string;
-    magMinMatch: number;
-    scoreTcds: number;
-    psiLocal: number;
-    bLocal: number;
-    vftLocal: number;
-    energyJoules: number;
-    ratePerHour: number;
-    formulaResumen: string;
-    gExtAtPrereg: number;
-    aVecAtPrereg: number;
-    match?: ProspectivePreregMatch;
-    /** Probabilidad base por azar (tasa de fondo USGS) en la ventana y radio. */
-    p0?: number;
-    /** Sello FNV-1a de los parámetros al momento del prerregistro. */
-    sealHash?: string;
-    /** Prerregistro previo cercano del que migró la certeza (cadena). */
-    parentId?: string;
-    /** Momento en que la celda pasó a disipación antes del cierre. */
-    retiredIso?: string;
-    /** Radio de evaluación usado (km). */
-    radioKm?: number;
-  }
-
-  const PREREG_STORAGE_KEY = 'geosigma_prospective_prereg_v1';
-  const [preregQueue, setPreregQueue] = useState<ProspectivePreregEntry[]>(() => {
-    try {
-      const raw = localStorage.getItem(PREREG_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // Ignorar si localStorage no está disponible
-    }
-    return [];
-  });
-
-  // --- Campo de Fragilidad TCDS (evoluciona por ciclo USGS, no por reloj) ---
-  const FRAGILITY_STORAGE_KEY = 'geosigma_fragility_field_v1';
-  const [fragilityField, setFragilityField] = useState<FragilityField>(() => {
-    try {
-      const raw = localStorage.getItem(FRAGILITY_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && parsed.cells) return parsed as FragilityField;
-      }
-    } catch {
-      // Ignorar si localStorage no está disponible
-    }
-    return EMPTY_FIELD;
-  });
-  const fragilityRef = useRef<FragilityField>(fragilityField);
-
-  const [clockTickMs, setClockTickMs] = useState<number>(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setClockTickMs(Date.now()), 60000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const formatCountdownToZero = (targetMs: number, nowRefMs: number): string => {
-    const diffMin = Math.round((targetMs - nowRefMs) / 60000);
-    if (diffMin > 0) {
-      const days = Math.floor(diffMin / 1440);
-      const hrs = Math.floor((diffMin % 1440) / 60);
-      const mins = diffMin % 60;
-      if (days > 0) return `T- ${days}d ${hrs}h para minuto cero`;
-      return `T- ${hrs}h ${mins}m para minuto cero`;
-    }
-    const elapsedMin = Math.abs(diffMin);
-    const hrs = Math.floor(elapsedMin / 60);
-    const mins = elapsedMin % 60;
-    return hrs > 0 ? `Minuto cero (+${hrs}h ${mins}m)` : `Minuto cero (+${mins}m)`;
-  };
-
-  // Sin cola prospectiva: no se generan fechas probables, ventanas ni rangos.
-  // Se limpian los registros prospectivos que hubieran quedado guardados.
-  useEffect(() => {
-    try {
-      localStorage.removeItem(PREREG_STORAGE_KEY);
-      localStorage.removeItem(FRAGILITY_STORAGE_KEY);
-    } catch {
-      // Ignorar si localStorage no está disponible
-    }
-    setPreregQueue([]);
-  }, []);
-
-  const matchedQuadrantMap = useMemo<Map<string, ProspectiveLiveMatch>>(() => {
-    const map = new Map<string, ProspectiveLiveMatch>();
-    preregQueue.forEach((entry) => {
-      if (!entry.match) return;
-      map.set(entry.quadrantKey, {
-        quadrantKey: entry.quadrantKey,
-        quadrantLabel: entry.quadrantLabel,
-        priorAnchorIso: entry.preregistroIso,
-        priorFechaProbable: entry.fechaProbable,
-        priorMagProyectada: entry.magProyectada,
-        liveEventId: entry.match.liveEventId,
-        liveRegion: entry.match.liveRegion,
-        liveMag: entry.match.liveMag,
-        liveTimestampIso: entry.match.liveTimestampIso,
-        distKm: entry.match.distKm
-      });
-    });
-    return map;
-  }, [preregQueue]);
-
-  const matchedList = useMemo<ProspectiveLiveMatch[]>(() => {
-    const out: ProspectiveLiveMatch[] = [];
-    matchedQuadrantMap.forEach((v) => out.push(v));
-    return out;
-  }, [matchedQuadrantMap]);
-
-  const certeza = useMemo(
-    () =>
-      certaintyStats(
-        preregQueue.map((e) => ({
-          matched: Boolean(e.match),
-          windowEndMs: e.windowEndMs,
-          p0: e.p0,
-          retiredIso: e.retiredIso
-        })),
-        clockTickMs
-      ),
-    [preregQueue, clockTickMs]
-  );
-
-  const fragilityCells = useMemo(
-    () => (Object.values(fragilityField.cells) as FragilityCell[]).filter((c) => c.state !== 'basal'),
-    [fragilityField]
-  );
-
-  const findZoneMatch = (zone: Region): ProspectiveLiveMatch | undefined => {
-    if (zone.lat !== undefined && zone.lng !== undefined) {
-      const qlat = Math.round(zone.lat / 5) * 5;
-      const qlng = Math.round(zone.lng / 5) * 5;
-      const byQuad = matchedQuadrantMap.get(`${qlat},${qlng}`);
-      if (byQuad) return byQuad;
-    }
-    const lower = zone.nombre.toLowerCase();
-    for (const m of matchedQuadrantMap.values()) {
-      if (m.liveRegion.toLowerCase() === lower) return m;
-    }
-    return undefined;
-  };
-
-  // Marcadores prospectivos por cuadrante (5°x5°) en tonos LED azul con fecha probable calculada
-  const prospectiveQuadrants = useMemo<ProspectiveQuadrantMarker[]>(() => {
-    const byQuad = new Map<string, ProspectiveQuadrantMarker>();
-    const formatQuadLabel = (lat: number, lon: number) =>
-      `${Math.abs(lat)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon)}°${lon >= 0 ? 'E' : 'W'}`;
-
-    filteredData.forEach((zone) => {
-      if (
-        zone.lat === undefined ||
-        zone.lng === undefined ||
-        Number.isNaN(zone.lat) ||
-        Number.isNaN(zone.lng)
-      ) {
-        return;
-      }
-      const qlat = Math.round(zone.lat / 5) * 5;
-      const qlng = Math.round(zone.lng / 5) * 5;
-      const key = `${qlat},${qlng}`;
-      const info = evaluateProspectiveRisk(zone);
-      const existing = byQuad.get(key);
-      const liveMatch = matchedQuadrantMap.get(key);
-
-      if (!existing || info.tier > existing.tier || zone.mag_max > existing.mag_max) {
-        byQuad.set(key, {
-          id: `Q_${key}`,
-          lat: qlat,
-          lng: qlng,
-          quadrantLabel: formatQuadLabel(qlat, qlng),
-          nombre: zone.nombre,
-          mag_max: zone.mag_max,
-          score_tcds: zone.score_tcds,
-          psi: info.psiLocal,
-          tier: info.tier,
-          riskLevel: info.riskLevel,
-          ventana: info.ventana,
-          probableIso: info.probableIso,
-          fechaProbable: info.fechaProbable,
-          rangoFechas: info.rangoFechas,
-          horizonLabel: info.horizonLabel,
-          vftLocal: info.vftLocal,
-          bLocal: info.bLocal,
-          magProyectada: info.magProyectada,
-          isRecalculatedCycle: info.isRecalculatedCycle,
-          inWindow: existing ? existing.inWindow || info.inWindow : info.inWindow,
-          matchedLive: liveMatch
-            ? {
-                liveMag: liveMatch.liveMag,
-                liveRegion: liveMatch.liveRegion,
-                liveTimestampIso: liveMatch.liveTimestampIso,
-                priorFechaProbable: liveMatch.priorFechaProbable
-              }
-            : undefined,
-          sourceZone: zone
-        });
-      }
-    });
-
-    (data?.omnikernel?.top_zonas_tcds || []).forEach((tz) => {
-      if (tz.lat === undefined || tz.lon === undefined) return;
-      const qlat = Math.round(tz.lat / 5) * 5;
-      const qlng = Math.round(tz.lon / 5) * 5;
-      const key = `${qlat},${qlng}`;
-      if (byQuad.has(key)) return;
-
-      const info = computeProspectiveProjection({
-        score_tcds: tz.score,
-        mag_max: tz.mag,
-        profundidad_media_km: 10,
-        n_eventos: tz.count,
-        estado: tz.state,
-        psi: tz.psi,
-        latest_timestamp_utc: tz.latest_timestamp_utc,
-        globalB: data?.metricas.b_value
-      });
-      const liveMatch = matchedQuadrantMap.get(key);
-
-      byQuad.set(key, {
-        id: `Q_${key}`,
-        lat: qlat,
-        lng: qlng,
-        quadrantLabel: formatQuadLabel(qlat, qlng),
-        nombre: tz.name,
-        mag_max: tz.mag,
-        score_tcds: tz.score,
-        psi: info.psiLocal,
-        tier: info.tier,
-        riskLevel: info.riskLevel,
-        ventana: info.ventana,
-        probableIso: info.probableIso,
-        fechaProbable: info.fechaProbable,
-        rangoFechas: info.rangoFechas,
-        horizonLabel: info.horizonLabel,
-        vftLocal: info.vftLocal,
-        bLocal: info.bLocal,
-        magProyectada: info.magProyectada,
-        isRecalculatedCycle: info.isRecalculatedCycle,
-        inWindow: info.inWindow,
-        matchedLive: liveMatch
-          ? {
-              liveMag: liveMatch.liveMag,
-              liveRegion: liveMatch.liveRegion,
-              liveTimestampIso: liveMatch.liveTimestampIso,
-              priorFechaProbable: liveMatch.priorFechaProbable
-            }
-          : undefined
-      });
-    });
-
-    return Array.from(byQuad.values());
-  }, [filteredData, data, matchedQuadrantMap]);
-
   const formatEnergy = (joules: number) => {
     if (joules >= 1e15) return `${(joules / 1e15).toFixed(2)} PJ`;
     if (joules >= 1e12) return `${(joules / 1e12).toFixed(2)} TJ`;
     if (joules >= 1e9) return `${(joules / 1e9).toFixed(2)} GJ`;
     return `${(joules / 1e6).toFixed(1)} MJ`;
   };
-
-  // Registro pasivo conforme llegan actualizaciones reales del USGS (sin activar alarmas)
-  useEffect(() => {
-    if (!data) return;
-    const prevMap = prevSnapshotsRef.current;
-    const nextMap = new Map<string, ZoneSnapshot>();
-    const nextDeltas: Record<string, { deltaEventos: number; deltaMag: number; deltaTcds: number }> = {};
-    const newEntries: ProspectiveLogEntry[] = [];
-    const syncIso = data.timestamp_utc || new Date().toISOString();
-
-    data.mapa_global.forEach((zone) => {
-      const prev = prevMap.get(zone.nombre);
-      const deltaEventos = prev ? zone.n_eventos - prev.n_eventos : 0;
-      const deltaMag = prev ? Number((zone.mag_max - prev.mag_max).toFixed(1)) : 0;
-      const deltaTcds = prev ? Number((zone.score_tcds - prev.score_tcds).toFixed(1)) : 0;
-
-      nextMap.set(zone.nombre, {
-        n_eventos: zone.n_eventos,
-        mag_max: zone.mag_max,
-        score_tcds: zone.score_tcds
-      });
-
-      if (deltaEventos !== 0 || deltaMag !== 0 || deltaTcds !== 0) {
-        nextDeltas[zone.nombre] = { deltaEventos, deltaMag, deltaTcds };
-      }
-
-      const evalInfo = evaluateProspectiveRisk(zone);
-      const hasAdvance = prev && (deltaEventos > 0 || deltaMag > 0 || deltaTcds > 0);
-      if (evalInfo.isThresholdMet || hasAdvance) {
-        let motivo = 'Lectura inicial bajo umbral';
-        if (hasAdvance) {
-          const parts: string[] = [];
-          if (deltaEventos > 0) parts.push(`+${deltaEventos} ev`);
-          if (deltaMag > 0) parts.push(`+${deltaMag.toFixed(1)} Mw`);
-          if (deltaTcds > 0) parts.push(`+${deltaTcds.toFixed(1)} TCDS`);
-          motivo = `Avance registrado (${parts.join(', ')})`;
-        } else if (evalInfo.isMag6Plus) {
-          motivo = 'Magnitud ≥ 6.0 Mw medida en USGS';
-        } else {
-          motivo = 'Supera umbral crítico TCDS / profundidad';
-        }
-
-        newEntries.push({
-          id: `${zone.nombre}-${syncIso}-${zone.n_eventos}`,
-          timestamp: syncIso,
-          nombre: zone.nombre,
-          riskLevel: evalInfo.riskLevel,
-          tier: evalInfo.tier,
-          mag_max: zone.mag_max,
-          score_tcds: zone.score_tcds,
-          ventana: evalInfo.ventana,
-          fechaProbable: evalInfo.fechaProbable,
-          rangoFechas: evalInfo.rangoFechas,
-          horizonLabel: evalInfo.horizonLabel,
-          magProyectada: evalInfo.magProyectada,
-          formulaResumen: evalInfo.formulaResumen,
-          deltaEventos,
-          deltaMag,
-          motivo
-        });
-      }
-    });
-
-    prevSnapshotsRef.current = nextMap;
-    if (Object.keys(nextDeltas).length > 0) {
-      setZoneDeltas((prev) => ({ ...prev, ...nextDeltas }));
-    }
-    if (newEntries.length > 0) {
-      newEntries.sort((a, b) => b.tier - a.tier || b.mag_max - a.mag_max);
-      setProspectiveLog((prev) => [...newEntries, ...prev].slice(0, 60));
-    }
-  }, [data]);
 
   const globeRef = useRef<Globe3DHandle>(null);
   const [autoRotate, setAutoRotate] = useState(false);
@@ -1201,38 +791,24 @@ export default function App() {
       resumen_zonas: {
         total_zonas_monitoreadas: data?.mapa_global.length || 0,
         zonas_en_ventana_24h: activeZones24h.length,
-        zonas_fuera_de_ventana_24h: expiredZones.length,
-        cuadrantes_prospectivos_led: prospectiveQuadrants.map((q) => ({
-          id: q.id,
-          cuadrante: q.quadrantLabel,
-          lat: q.lat,
-          lng: q.lng,
-          nombre_referencia: q.nombre,
-          tier: q.tier,
-          nivel_riesgo: q.riskLevel,
-          fecha_probable_utc: q.probableIso,
-          fecha_probable: q.fechaProbable,
-          rango_fechas: q.rangoFechas,
-          horizonte: q.horizonLabel,
-          magnitud_proyectada: q.magProyectada,
-          vft_local: q.vftLocal,
-          b_local: q.bLocal,
-          mag_max: q.mag_max,
-          score_tcds: q.score_tcds,
-          psi: q.psi ?? null,
-          ventana: q.ventana,
-          en_ventana_24h: q.inWindow,
-          match_en_vivo: q.matchedLive || null
-        })),
-        matches_prospectivos_en_vivo: matchedList,
-        cola_preregistros_prospectivos: preregQueue
+        zonas_fuera_de_ventana_24h: expiredZones.length
       },
-      zonas_activas_24h: activeZones24h.map((z) => ({
-        ...z,
-        proyeccion_matematica: evaluateProspectiveRisk(z)
-      })),
-      registros_pasados_fuera_ventana: expiredZones,
-      bitacora_prospectiva_deltas: prospectiveLog
+      zonas_tcds: zonasTcds.res
+        ? {
+            actualizado_utc: new Date(zonasTcds.res.actualizadoMs).toISOString(),
+            marcadores: zonasTcds.res.marcadores,
+            enProceso: zonasTcds.res.enProceso ?? [],
+            falsosPositivos: zonasTcds.res.marcadores.filter(
+              (m) => m.evaluacionMatch?.estado === 'EXPIRADA_FALSO_POSITIVO'
+            ),
+            falsosNegativos: zonasTcds.res.falsosNegativos ?? [],
+            eventos: zonasTcds.res.eventos,
+            eventosCrudos: zonasTcds.res.eventosCrudos ?? null,
+            fuentes: zonasTcds.res.fuentes
+          }
+        : null,
+      zonas_activas_24h: activeZones24h,
+      registros_pasados_fuera_ventana: expiredZones
     };
 
     const blob = new Blob([JSON.stringify(reportPayload, null, 2)], {
@@ -1328,61 +904,6 @@ export default function App() {
     }
   }, [data]);
 
-  // Datos iniciales de respaldo
-  const mockData: TectonicData = useMemo(
-    () => ({
-      estado_global: 'OPERACIONAL',
-      timestamp_utc: new Date().toISOString(),
-      metricas: {
-        vft: 0.42,
-        b_value: 0.98
-      },
-      mapa_global: [
-        {
-          nombre: 'Cinturón de Fuego del Pacífico',
-          estado: 'Crítico',
-          score_tcds: 8.5,
-          mag_max: 6.2,
-          profundidad_media_km: 15,
-          n_eventos: 124,
-          lat: 35.6762,
-          lng: 139.6503
-        },
-        {
-          nombre: 'Falla de San Andrés',
-          estado: 'En Observación',
-          score_tcds: 5.2,
-          mag_max: 4.1,
-          profundidad_media_km: 10,
-          n_eventos: 45,
-          lat: 34.0522,
-          lng: -118.2437
-        },
-        {
-          nombre: 'Dorsal Mesoatlántica',
-          estado: 'Normal',
-          score_tcds: 2.1,
-          mag_max: 3.4,
-          profundidad_media_km: 8,
-          n_eventos: 12,
-          lat: 0,
-          lng: -30
-        },
-        {
-          nombre: 'Zona de Subducción Andina',
-          estado: 'En Observación',
-          score_tcds: 6.8,
-          mag_max: 5.5,
-          profundidad_media_km: 45,
-          n_eventos: 89,
-          lat: -33.4489,
-          lng: -70.6693
-        }
-      ]
-    }),
-    []
-  );
-
   const fetchData = async (mode: DataSourceMode = sourceMode) => {
     try {
       const payload =
@@ -1396,14 +917,12 @@ export default function App() {
           ? 'Falla al conectar con el backend Firebase remoto. Reintentando enlace...'
           : 'Falla en la recepción desde USGS / NOAA. Reintentando enlace...'
       );
-      setData((prev) => prev || mockData);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    prevSnapshotsRef.current = new Map();
     setLoading(true);
     fetchData(sourceMode);
     const interval = setInterval(() => fetchData(sourceMode), 10 * 60 * 1000); // Actualizar cada 10 minutos
@@ -1624,6 +1143,15 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Sin datos reales: estado explícito, nunca datos ficticios */}
+        {!loading && !data && (
+          <div className="absolute inset-0 z-[1040] flex flex-col items-center justify-center pointer-events-none">
+            <AlertTriangle className="w-8 h-8 text-rose-400 mb-2" />
+            <p className="text-sm font-semibold text-[var(--text-main)]">Sin datos reales cargados</p>
+            <p className="text-xs text-[var(--text-dim)]">{error ?? 'Error de conexión con la fuente de datos.'}</p>
+          </div>
+        )}
 
         {/* Aviso discreto si el feed remoto no trae coordenadas */}
         {data && !hasMappedZones && (
