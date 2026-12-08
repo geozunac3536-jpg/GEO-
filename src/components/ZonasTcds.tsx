@@ -170,9 +170,13 @@ const Marcador: React.FC<{
         <div>{m.zona}</div>
         <div className="text-[var(--text-main)]">
           {m.liberacionPosterior
-            ? `Abierta ${dur(m.liberacionPosterior.tMs - m.marcadorMs)} hasta su liberación`
-            : `Abierta desde hace ${dur(nowMs - m.marcadorMs)}`}{' '}
-          · M máxima registrada en la ventana hasta el último refresco: {magMaxVentana(m).toFixed(1)}
+            ? `Abierta ${dur(m.liberacionPosterior.tMs - m.marcadorMs)} hasta su liberación · `
+            : ev.estado === 'EXPIRADA_FALSO_POSITIVO'
+              ? `Cerrada por vencimiento tras ${dur(ps.ventanaVencimientoMs - m.marcadorMs)} · venció ${utc(ps.ventanaVencimientoMs)} · `
+              : m.enCurso === true
+                ? `Abierta desde hace ${dur(nowMs - m.marcadorMs)} · `
+                : ''}
+          M máxima registrada en la ventana hasta el último refresco: {magMaxVentana(m).toFixed(1)}
         </div>
         {'origen' in m && (
           <div>

@@ -163,3 +163,13 @@ Las intervenciones anteriores al PR #3 (2026-12-04) no quedaron registradas aqu�
 - Referencia: PR #19
 - Hash previo: 3eb7599d01fd56c8b12d17209501a3fd1fae24a6d4317676900c956daed7f179
 - Hash: e40a7f30e3950fee68899589eaaff64a29a9d431896523b1d025300fb3d4f803
+
+## 0016 · 2026-12-08 11:40 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Remate quirúrgico antes de fusionar el PR #19: corregir la leyenda de duración en Marcador (liberación / cerrada por vencimiento / abierta desde hace solo si enCurso); eliminar cuadrantes_tcds y el cálculo muerto prospectiveQuadrants, la cola muerta preregQueue (estado, efectos y tipos con fechaProbable) y la caída silenciosa a mockData (b_value: 0.98): sin datos reales, estado explícito sin datos / error de conexión; exportJSON conserva únicamente zonas_tcds como bloque prospectivo.
+- Estado previo: Tras la entrada 0015, las tarjetas expiradas (EXPIRADA_FALSO_POSITIVO) decían 'Abierta desde hace…'; App.tsx conservaba prospectiveQuadrants exportado como cuadrantes_tcds, preregQueue con matchedQuadrantMap/matchedList/certeza/findZoneMatch, campo de fragilidad y reloj sin consumidor, bitacora_prospectiva_deltas (prospectiveLog) exportado, y al fallar la red cargaba mockData ficticio.
+- Intervención entregada: ZonasTcds.tsx: leyenda por caso: con liberacionPosterior 'Abierta X hasta su liberación'; EXPIRADA_FALSO_POSITIVO 'Cerrada por vencimiento tras X · venció <UTC>'; solo con enCurso 'Abierta desde hace X'; otro caso sin leyenda de duración. App.tsx: eliminados prospectiveQuadrants, estadoProspectivoCelda/evaluateProspectiveRisk, preregQueue y sus derivados (matchedQuadrantMap, matchedList, certeza, findZoneMatch), campo de fragilidad, clockTickMs, formatCountdownToZero, prospectiveLog/zoneDeltas/prevSnapshotsRef y su efecto, sus tipos e imports (fragilidad, ProspectiveLiveMatch, haversineKm, tipos de tcdsZonas); exportJSON sin cuadrantes_tcds, matches_prospectivos_en_vivo, cola_preregistros_prospectivos ni bitacora_prospectiva_deltas: el único bloque prospectivo es zonas_tcds; eliminado mockData y su uso en el catch; sin datos reales se muestra 'Sin datos reales cargados' con el error de conexión. src/tcdsZonas.ts sin cambios.
+- Referencia: PR #19
+- Hash previo: e40a7f30e3950fee68899589eaaff64a29a9d431896523b1d025300fb3d4f803
+- Hash: 318656225395938c9664c46d38eb18a475bdd54842f617bc1f76b4ddc65c01b1
