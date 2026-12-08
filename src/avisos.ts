@@ -1,4 +1,4 @@
-// Avisos en el teléfono: ventana de fragilidad nueva y verdadero positivo.
+// Avisos en el teléfono: ventana de fragilidad nueva y match verificado (VP).
 // Solo avisa lo nuevo respecto al último refresco; la primera vez registra lo
 // existente sin avisar, para no repetir lo ya conocido.
 import { Capacitor } from '@capacitor/core';
@@ -50,24 +50,30 @@ export async function avisarCambios(res: ResultadoZonas): Promise<void> {
   }
   const nuevos: { title: string; body: string }[] = [];
   for (const m of res.marcadores) {
-    if (m.liberacionPosterior) {
-      const k = `V|${m.zona}|${m.marcadorMs}|${m.liberacionPosterior.tMs}`;
+    if (m.evaluacionMatch?.estado === 'MATCH_VERIFICADO') {
+      const k = `V|${m.zona}|${m.marcadorMs}|${m.liberacionPosterior?.tMs ?? m.proyeccionSellada.sha256Sello}`;
       if (!(k in vistos)) {
         vistos[k] = m.marcadorMs;
         if (previo)
           nuevos.push({
             title: 'Verdadero positivo',
-            body: `${m.zona} · M ${m.liberacionPosterior.mag.toFixed(1)} · ${utc(m.liberacionPosterior.tMs)}`
+            body: m.liberacionPosterior
+              ? `${m.zona} · M ${m.liberacionPosterior.mag.toFixed(1)} · ${utc(m.liberacionPosterior.tMs)}`
+              : `${m.zona} · sello ${m.proyeccionSellada.sha256Sello.slice(0, 12)}`
           });
       }
-    } else if (m.enCurso) {
+    } else if (m.enCurso && m.evaluacionMatch?.estado === 'PENDIENTE_EN_VENTANA') {
       const k = `A|${m.zona}|${m.marcadorMs}`;
       if (!(k in vistos)) {
         vistos[k] = m.marcadorMs;
+        const ps = m.proyeccionSellada;
         if (previo)
           nuevos.push({
             title: 'Ventana de fragilidad tectónica abierta',
-            body: `${m.zona} · marcador ${utc(m.marcadorMs)}`
+            body:
+              `${m.zona} · marcador ${utc(m.marcadorMs)} · ` +
+              `${ps.latProj.toFixed(2)}°, ${ps.lonProj.toFixed(2)}° · M_proj ${ps.mProj.toFixed(2)} · ` +
+              `vence ${utc(ps.ventanaVencimientoMs)}`
           });
       }
     }

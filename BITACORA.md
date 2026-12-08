@@ -153,3 +153,13 @@ Las intervenciones anteriores al PR #3 (2026-12-04) no quedaron registradas aqu�
 - Referencia: PR #18
 - Hash previo: d296ae407a31fbe705269890d750527052101a55e979f021ad1c3e3c9cca5a78
 - Hash: 3eb7599d01fd56c8b12d17209501a3fd1fae24a6d4317676900c956daed7f179
+
+## 0015 · 2026-12-08 11:20 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Dejar funcionando en toda la aplicación un ÚNICO motor prospectivo puro TCDS: src/tcdsZonas.ts (solo lectura). Cerrar tres fugas de contabilidad en ZonasTcds.tsx, App.tsx y avisos.ts respecto a los 4 estados reales de EvaluacionMatchTCDS['estado'], y el doble motor en App.tsx (evaluateProspectiveRisk y prospectiveQuadrants llamando a computeProspectiveProjection). Sin ventana sellada activa el estado es SILENCIO_EPISTEMICO. Antes (mismo PR): ajustes de UI a proyeccionSellada/evaluacionMatch 'sin tocar ninguna otra cosa'.
+- Estado previo: src/tcdsZonas.ts sustituido por el autor con proyeccionSellada y evaluacionMatch (4 estados). Primer commit del PR #19 (9e4fd62) ajustó ZonasTcds.tsx y App.tsx sin entrada de bitácora, por instrucción expresa de no tocar otros archivos; en ese commit el globo y la lista VP aún contaban liberacionPosterior como VP (incluía LIBERACION_FUERA_DE_HORIZONTE). avisos.ts notificaba 'Verdadero positivo' por liberacionPosterior. App.tsx seguía calculando evaluateProspectiveRisk y prospectiveQuadrants con computeProspectiveProjection (omnikernel.ts).
+- Intervención entregada: ZonasTcds.tsx: falsosPositivos sincronizado desde el registro sellado completo; clasificación excluyente cola/vp/fueraDeHorizonte/fp por evaluacionMatch.estado; contadores Abiertas, Match VP (prosp.), Fuera de radio, Expiradas FP, Falsos negativos, En proceso; sección propia para LIBERACION_FUERA_DE_HORIZONTE. avisos.ts: VP solo con MATCH_VERIFICADO; aviso de apertura con latProj, lonProj, M_proj y vencimiento UTC. App.tsx: retirado el import y todas las llamadas de computeProspectiveProjection; evaluateProspectiveRisk y prospectiveQuadrants leen solo zonas por celda5Grados(lat, lng).clave (ventana sellada → sus datos; enProceso → 'En proceso (n/3 nodos)'; nada → SILENCIO_EPISTEMICO); bitácora prospectiva y exportJSON sin fechas, rangos ni tiers heurísticos (cuadrantes_tcds y zonas_tcds); globo: vp solo MATCH_VERIFICADO, freno/abierta solo enCurso, expiradas y fuera de horizonte no se dibujan. src/tcdsZonas.ts y omnikernel.ts sin cambios.
+- Referencia: PR #19
+- Hash previo: 3eb7599d01fd56c8b12d17209501a3fd1fae24a6d4317676900c956daed7f179
+- Hash: e40a7f30e3950fee68899589eaaff64a29a9d431896523b1d025300fb3d4f803

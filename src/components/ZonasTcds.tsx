@@ -109,6 +109,7 @@ export function useZonasTcds() {
         const r: ResultadoZonas = {
           ...calc,
           marcadores: registro,
+          falsosPositivos: registro.filter((v) => v.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO'),
           falsosNegativos: falsosNegativos(registro, calc.liberaciones ?? [])
         };
         setRes(r);
@@ -153,7 +154,7 @@ const Marcador: React.FC<{
   const colorEstado: Record<EvaluacionMatchTCDS['estado'], string> = {
     PENDIENTE_EN_VENTANA: 'text-sky-400',
     MATCH_VERIFICADO: 'text-teal-400',
-    LIBERACION_FUERA_DE_HORIZONTE: 'text-orange-400',
+    LIBERACION_FUERA_DE_HORIZONTE: 'text-amber-400',
     EXPIRADA_FALSO_POSITIVO: 'text-rose-400'
   };
   return (
@@ -273,8 +274,14 @@ export function ZonasTcds({
 }) {
   const nowMs = res?.actualizadoMs ?? Date.now();
   // cola: en el orden en que se abrieron (marcador más antiguo primero)
-  const cola = (res?.marcadores.filter((m) => m.enCurso) ?? []).slice().sort((a, b) => a.marcadorMs - b.marcadorMs);
-  const vp = (res?.marcadores.filter((m) => m.liberacionPosterior) ?? [])
+  // clasificación mutuamente excluyente por evaluacionMatch.estado
+  const cola = (res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'PENDIENTE_EN_VENTANA') ?? []).slice().sort((a, b) => a.marcadorMs - b.marcadorMs);
+  const vp = (res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'MATCH_VERIFICADO') ?? [])
+    .slice()
+    .sort((a, b) => (b.liberacionPosterior?.tMs ?? 0) - (a.liberacionPosterior?.tMs ?? 0));
+  const fueraDeHorizonte = (
+    res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'LIBERACION_FUERA_DE_HORIZONTE') ?? []
+  )
     .slice()
     .sort((a, b) => (b.liberacionPosterior?.tMs ?? 0) - (a.liberacionPosterior?.tMs ?? 0));
   const vpProsp = vp.filter((m) => (m as VentanaSellada).origen === 'prospectivo').length;
@@ -322,24 +329,26 @@ export function ZonasTcds({
           <div>{cargando ? 'Cargando USGS…' : 'Sin datos'}</div>
         )}
       </div>
-      <div className="grid grid-cols-5 text-center border-b border-[var(--border)] py-1.5">
+      <div className="grid grid-cols-3 sm:grid-cols-6 text-center border-b border-[var(--border)] py-1.5 gap-y-1">
         <div>
           <div className="font-mono text-base text-sky-400">{cola.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Ventanas abiertas</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Abiertas</div>
         </div>
         <div>
           <div className="font-mono text-base text-teal-400">{vp.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">
-            Verdaderos positivos ({vpProsp} prosp.)
-          </div>
+          <div className="text-[9px] text-[var(--text-dim)]">Match VP ({vpProsp} prosp.)</div>
+        </div>
+        <div>
+          <div className="font-mono text-base text-amber-400">{fueraDeHorizonte.length}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Fuera de radio</div>
+        </div>
+        <div>
+          <div className="font-mono text-base text-rose-400">{fp.length}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Expiradas FP</div>
         </div>
         <div>
           <div className="font-mono text-base text-orange-400">{fn.length}</div>
           <div className="text-[9px] text-[var(--text-dim)]">Falsos negativos</div>
-        </div>
-        <div>
-          <div className="font-mono text-base text-rose-400">{fp.length}</div>
-          <div className="text-[9px] text-[var(--text-dim)]">Expiradas (FP)</div>
         </div>
         <div>
           <div className="font-mono text-base text-[var(--text-main)]">{proceso.length}</div>
@@ -366,10 +375,17 @@ export function ZonasTcds({
         </div>
       ))}
       <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-teal-400">
-        Verdaderos positivos ({vp.length})
+        Match verificado · verdaderos positivos ({vp.length})
       </div>
       {vp.map((m, i) => (
         <Marcador key={`v${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
+      ))}
+      <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-amber-400">
+        Liberación fuera de horizonte · M ≥ {REGLA.MAG_LIBERACION} en la celda, fuera de la proyección ± radio (
+        {fueraDeHorizonte.length})
+      </div>
+      {fueraDeHorizonte.map((m, i) => (
+        <Marcador key={`fh${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
       ))}
       <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-rose-400">
         Expiradas sin liberación · falsos positivos ({fp.length})

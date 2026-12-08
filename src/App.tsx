@@ -45,7 +45,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
-import { Globe3D, Globe3DHandle, ProspectiveQuadrantMarker } from './Globe3D';
+import { Globe3D, Globe3DHandle } from './Globe3D';
 import {
   FRAGILIDAD_CONFIG,
   EMPTY_FIELD,
@@ -63,17 +63,23 @@ import {
   OMNI_LABELS,
   OMNIKERNEL_CONFIG,
   ProspectiveLiveMatch,
-  ProspectiveProjection,
   Region,
   TectonicData,
   Serie7dPoint,
-  computeProspectiveProjection,
   fetchOmniKernelLive,
   fetchOmniKernelFirebase,
   haversineKm
 } from './omnikernel';
 import { TcdsPanel } from './components/TcdsPanel';
 import { useZonasTcds } from './components/ZonasTcds';
+import {
+  celda5Grados,
+  REGLA,
+  type EnProceso,
+  type EvaluacionMatchTCDS,
+  type MarcadorZona,
+  type ProyeccionSelladaTCDS
+} from './tcdsZonas';
 import { UsgsFeed } from './components/UsgsFeed';
 import {
   GitHubAutoUpdater,
@@ -370,6 +376,18 @@ const VftGauge = ({ vft, psi }: { vft: number; psi: number }) => {
 
 // --- Aplicación Principal ---
 
+type EstadoProspectivoTcds =
+  | {
+      estado: EvaluacionMatchTCDS['estado'];
+      clave: string;
+      marcador: MarcadorZona;
+      ventanas: MarcadorZona[];
+    }
+  | { estado: 'EN_PROCESO'; clave: string; enProceso: EnProceso; etiqueta: string }
+  | { estado: 'SILENCIO_EPISTEMICO'; clave: string | null };
+
+type CuadranteProspectivoTcds = EstadoProspectivoTcds & { lat: number; lng: number; nombre: string };
+
 export default function App() {
   const [data, setData] = useState<TectonicData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -405,14 +423,14 @@ export default function App() {
           latMax: m.latMax,
           lonMin: m.lonMin,
           lonMax: m.lonMax,
-          estado: (m.evaluacionMatch?.estado === 'MATCH_VERIFICADO' || Boolean(m.liberacionPosterior)
+          estado: (m.evaluacionMatch?.estado === 'MATCH_VERIFICADO'
             ? 'vp'
-            : m.frenoMs
+            : m.enCurso && m.frenoMs !== null
               ? 'freno'
               : 'abierta') as 'abierta' | 'freno' | 'vp',
-          dibujar: m.evaluacionMatch?.estado === 'MATCH_VERIFICADO' || Boolean(m.liberacionPosterior) || m.enCurso === true
+          dibujar: m.evaluacionMatch?.estado === 'MATCH_VERIFICADO' || m.enCurso === true
         }))
-        // las ventanas expiradas (EXPIRADA_FALSO_POSITIVO) no se dibujan como abiertas ni como freno
+        // EXPIRADA_FALSO_POSITIVO y LIBERACION_FUERA_DE_HORIZONTE no se dibujan como activas ni como vp
         .filter((w) => w.dibujar)
         .map(({ dibujar: _dibujar, ...w }) => w)
         // orden de dibujo: verdaderos positivos abajo, ventanas abiertas arriba
@@ -431,16 +449,12 @@ export default function App() {
     id: string;
     timestamp: string;
     nombre: string;
-    riskLevel: string;
-    tier: 1 | 2 | 3 | 4;
     mag_max: number;
     score_tcds: number;
-    ventana: string;
-    fechaProbable: string;
-    rangoFechas: string;
-    horizonLabel: string;
-    magProyectada: string;
-    formulaResumen: string;
+    claveCelda: string | null;
+    estadoTcds: EstadoProspectivoTcds['estado'];
+    proyeccionSellada: ProyeccionSelladaTCDS | null;
+    evaluacionMatch: EvaluacionMatchTCDS | null;
     deltaEventos: number;
     deltaMag: number;
     motivo: string;
@@ -522,20 +536,35 @@ export default function App() {
     return (Date.now() - ms) / 3600000 <= windowHours;
   };
 
-  const evaluateProspectiveRisk = (zone: Region): ProspectiveProjection => {
-    return computeProspectiveProjection({
-      score_tcds: zone.score_tcds,
-      mag_max: zone.mag_max,
-      profundidad_media_km: zone.profundidad_media_km,
-      n_eventos: zone.n_eventos,
-      estado: zone.estado,
-      psi: zone.psi,
-      b_local: zone.b_local,
-      latest_timestamp_utc: zone.latest_timestamp_utc,
-      historial: zone.historial,
-      globalB: data?.metricas.b_value
-    });
+  // Estado prospectivo de una celda 5°×5°: se lee exclusivamente de las ventanas
+  // selladas por src/tcdsZonas.ts. Sin ventana ni caída en proceso: SILENCIO_EPISTEMICO.
+  const claveDeCaja = (c: { latMin: number; latMax: number; lonMin: number; lonMax: number }) =>
+    celda5Grados((c.latMin + c.latMax) / 2, (c.lonMin + c.lonMax) / 2).clave;
+
+  const estadoProspectivoCelda = (lat: number | undefined, lng: number | undefined): EstadoProspectivoTcds => {
+    if (lat === undefined || lng === undefined || Number.isNaN(lat) || Number.isNaN(lng)) {
+      return { estado: 'SILENCIO_EPISTEMICO', clave: null };
+    }
+    const clave = celda5Grados(lat, lng).clave;
+    const ventanas = (zonasTcds.res?.marcadores ?? [])
+      .filter((m) => (m.claveCelda ?? claveDeCaja(m)) === clave)
+      .sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs);
+    if (ventanas.length > 0) {
+      return { estado: ventanas[0].evaluacionMatch.estado, clave, marcador: ventanas[0], ventanas };
+    }
+    const proceso = (zonasTcds.res?.enProceso ?? []).find((p) => claveDeCaja(p) === clave);
+    if (proceso) {
+      return {
+        estado: 'EN_PROCESO',
+        clave,
+        enProceso: proceso,
+        etiqueta: `En proceso (${proceso.nodos.length}/${REGLA.NODOS_MARCADOR} nodos)`
+      };
+    }
+    return { estado: 'SILENCIO_EPISTEMICO', clave };
   };
+
+  const evaluateProspectiveRisk = (zone: Region): EstadoProspectivoTcds => estadoProspectivoCelda(zone.lat, zone.lng);
 
   // --- Cola Forward de Preregistros Prospectivos (Preregistro -> Minuto Cero -> Match en Lista USGS) ---
   interface ProspectivePreregMatch {
@@ -714,116 +743,19 @@ export default function App() {
     return undefined;
   };
 
-  // Marcadores prospectivos por cuadrante (5°x5°) en tonos LED azul con fecha probable calculada
-  const prospectiveQuadrants = useMemo<ProspectiveQuadrantMarker[]>(() => {
-    const byQuad = new Map<string, ProspectiveQuadrantMarker>();
-    const formatQuadLabel = (lat: number, lon: number) =>
-      `${Math.abs(lat)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon)}°${lon >= 0 ? 'E' : 'W'}`;
-
-    filteredData.forEach((zone) => {
-      if (
-        zone.lat === undefined ||
-        zone.lng === undefined ||
-        Number.isNaN(zone.lat) ||
-        Number.isNaN(zone.lng)
-      ) {
-        return;
-      }
-      const qlat = Math.round(zone.lat / 5) * 5;
-      const qlng = Math.round(zone.lng / 5) * 5;
-      const key = `${qlat},${qlng}`;
-      const info = evaluateProspectiveRisk(zone);
-      const existing = byQuad.get(key);
-      const liveMatch = matchedQuadrantMap.get(key);
-
-      if (!existing || info.tier > existing.tier || zone.mag_max > existing.mag_max) {
-        byQuad.set(key, {
-          id: `Q_${key}`,
-          lat: qlat,
-          lng: qlng,
-          quadrantLabel: formatQuadLabel(qlat, qlng),
-          nombre: zone.nombre,
-          mag_max: zone.mag_max,
-          score_tcds: zone.score_tcds,
-          psi: info.psiLocal,
-          tier: info.tier,
-          riskLevel: info.riskLevel,
-          ventana: info.ventana,
-          probableIso: info.probableIso,
-          fechaProbable: info.fechaProbable,
-          rangoFechas: info.rangoFechas,
-          horizonLabel: info.horizonLabel,
-          vftLocal: info.vftLocal,
-          bLocal: info.bLocal,
-          magProyectada: info.magProyectada,
-          isRecalculatedCycle: info.isRecalculatedCycle,
-          inWindow: existing ? existing.inWindow || info.inWindow : info.inWindow,
-          matchedLive: liveMatch
-            ? {
-                liveMag: liveMatch.liveMag,
-                liveRegion: liveMatch.liveRegion,
-                liveTimestampIso: liveMatch.liveTimestampIso,
-                priorFechaProbable: liveMatch.priorFechaProbable
-              }
-            : undefined,
-          sourceZone: zone
-        });
-      }
-    });
-
-    (data?.omnikernel?.top_zonas_tcds || []).forEach((tz) => {
-      if (tz.lat === undefined || tz.lon === undefined) return;
-      const qlat = Math.round(tz.lat / 5) * 5;
-      const qlng = Math.round(tz.lon / 5) * 5;
-      const key = `${qlat},${qlng}`;
-      if (byQuad.has(key)) return;
-
-      const info = computeProspectiveProjection({
-        score_tcds: tz.score,
-        mag_max: tz.mag,
-        profundidad_media_km: 10,
-        n_eventos: tz.count,
-        estado: tz.state,
-        psi: tz.psi,
-        latest_timestamp_utc: tz.latest_timestamp_utc,
-        globalB: data?.metricas.b_value
-      });
-      const liveMatch = matchedQuadrantMap.get(key);
-
-      byQuad.set(key, {
-        id: `Q_${key}`,
-        lat: qlat,
-        lng: qlng,
-        quadrantLabel: formatQuadLabel(qlat, qlng),
-        nombre: tz.name,
-        mag_max: tz.mag,
-        score_tcds: tz.score,
-        psi: info.psiLocal,
-        tier: info.tier,
-        riskLevel: info.riskLevel,
-        ventana: info.ventana,
-        probableIso: info.probableIso,
-        fechaProbable: info.fechaProbable,
-        rangoFechas: info.rangoFechas,
-        horizonLabel: info.horizonLabel,
-        vftLocal: info.vftLocal,
-        bLocal: info.bLocal,
-        magProyectada: info.magProyectada,
-        isRecalculatedCycle: info.isRecalculatedCycle,
-        inWindow: info.inWindow,
-        matchedLive: liveMatch
-          ? {
-              liveMag: liveMatch.liveMag,
-              liveRegion: liveMatch.liveRegion,
-              liveTimestampIso: liveMatch.liveTimestampIso,
-              priorFechaProbable: liveMatch.priorFechaProbable
-            }
-          : undefined
-      });
-    });
-
-    return Array.from(byQuad.values());
-  }, [filteredData, data, matchedQuadrantMap]);
+  // Estado prospectivo por cuadrante 5°×5°: solo datos sellados de src/tcdsZonas.ts
+  const prospectiveQuadrants = useMemo<CuadranteProspectivoTcds[]>(() => {
+    const porClave = new Map<string, CuadranteProspectivoTcds>();
+    const agregar = (lat: number | undefined, lng: number | undefined, nombre: string) => {
+      if (lat === undefined || lng === undefined || Number.isNaN(lat) || Number.isNaN(lng)) return;
+      const c = celda5Grados(lat, lng);
+      if (porClave.has(c.clave)) return;
+      porClave.set(c.clave, { lat: c.la, lng: c.lo, nombre, ...estadoProspectivoCelda(lat, lng) });
+    };
+    filteredData.forEach((zone) => agregar(zone.lat, zone.lng, zone.nombre));
+    (data?.omnikernel?.top_zonas_tcds || []).forEach((tz) => agregar(tz.lat, tz.lon, tz.name));
+    return Array.from(porClave.values());
+  }, [filteredData, data, zonasTcds.res]);
 
   const formatEnergy = (joules: number) => {
     if (joules >= 1e15) return `${(joules / 1e15).toFixed(2)} PJ`;
@@ -859,34 +791,28 @@ export default function App() {
 
       const evalInfo = evaluateProspectiveRisk(zone);
       const hasAdvance = prev && (deltaEventos > 0 || deltaMag > 0 || deltaTcds > 0);
-      if (evalInfo.isThresholdMet || hasAdvance) {
-        let motivo = 'Lectura inicial bajo umbral';
+      if (evalInfo.estado !== 'SILENCIO_EPISTEMICO' || hasAdvance) {
+        let motivo: string = evalInfo.estado;
         if (hasAdvance) {
           const parts: string[] = [];
           if (deltaEventos > 0) parts.push(`+${deltaEventos} ev`);
           if (deltaMag > 0) parts.push(`+${deltaMag.toFixed(1)} Mw`);
           if (deltaTcds > 0) parts.push(`+${deltaTcds.toFixed(1)} TCDS`);
-          motivo = `Avance registrado (${parts.join(', ')})`;
-        } else if (evalInfo.isMag6Plus) {
-          motivo = 'Magnitud ≥ 6.0 Mw medida en USGS';
-        } else {
-          motivo = 'Supera umbral crítico TCDS / profundidad';
+          motivo = `Avance registrado (${parts.join(', ')}) · ${evalInfo.estado}`;
+        } else if (evalInfo.estado === 'EN_PROCESO') {
+          motivo = evalInfo.etiqueta;
         }
 
         newEntries.push({
           id: `${zone.nombre}-${syncIso}-${zone.n_eventos}`,
           timestamp: syncIso,
           nombre: zone.nombre,
-          riskLevel: evalInfo.riskLevel,
-          tier: evalInfo.tier,
           mag_max: zone.mag_max,
           score_tcds: zone.score_tcds,
-          ventana: evalInfo.ventana,
-          fechaProbable: evalInfo.fechaProbable,
-          rangoFechas: evalInfo.rangoFechas,
-          horizonLabel: evalInfo.horizonLabel,
-          magProyectada: evalInfo.magProyectada,
-          formulaResumen: evalInfo.formulaResumen,
+          claveCelda: evalInfo.clave,
+          estadoTcds: evalInfo.estado,
+          proyeccionSellada: 'marcador' in evalInfo ? evalInfo.marcador.proyeccionSellada : null,
+          evaluacionMatch: 'marcador' in evalInfo ? evalInfo.marcador.evaluacionMatch : null,
           deltaEventos,
           deltaMag,
           motivo
@@ -899,7 +825,7 @@ export default function App() {
       setZoneDeltas((prev) => ({ ...prev, ...nextDeltas }));
     }
     if (newEntries.length > 0) {
-      newEntries.sort((a, b) => b.tier - a.tier || b.mag_max - a.mag_max);
+      newEntries.sort((a, b) => b.mag_max - a.mag_max);
       setProspectiveLog((prev) => [...newEntries, ...prev].slice(0, 60));
     }
   }, [data]);
@@ -1210,6 +1136,7 @@ export default function App() {
         total_zonas_monitoreadas: data?.mapa_global.length || 0,
         zonas_en_ventana_24h: activeZones24h.length,
         zonas_fuera_de_ventana_24h: expiredZones.length,
+        cuadrantes_tcds: prospectiveQuadrants,
         matches_prospectivos_en_vivo: matchedList,
         cola_preregistros_prospectivos: preregQueue
       },
