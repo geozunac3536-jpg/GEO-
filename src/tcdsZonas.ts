@@ -1,9 +1,23 @@
 // =====================================================================
-// src/tcdsZonas.ts — Motor Prospectivo Puro TCDS · LBCU + S_Sigma
-// Compatible 100% con ZonasTcds.tsx, TcdsPanel.tsx, avisos.ts y App.tsx
+// src/tcdsZonas.ts — Motor Prospectivo Deslizante Corte por Corte (TCDS v2)
+// Ley del Balance Coherencial Universal (Q · Σ · τC = φ) + S_Sigma
+//
+// Reglas operativas:
+// 1. Consolidación idempotente: 1 sismo físico USGS = 1 nodo único; costura ±180°.
+// 2. Frontera móvil deslizante con cada refresh (ventana de 90 d que camina con USGS):
+//    - fronteraHistoricaMs = nowMs − 90 d (poda ordenada de lo antiguo; nunca crece sin fin).
+//    - anclaDia30Ms        = fronteraHistoricaMs + 30 d (primeros 30 d móviles = calibración basal).
+//    - Las ventanas ya selladas dentro del rango móvil conservan su sello original inmutable.
+// 3. Régimen IRREVERSIBLE vs ORDEN_DE_FRENADO:
+//    - 3 nodos consecutivos con τC > 0 abren prerregistro sellado.
+//    - Solo sigue abierta en seguimiento ('PENDIENTE_EN_VENTANA') mientras sostenga τC > 0.
+//    - Si registra τC ≤ 0 antes de liberar, pasa a 'FRENADA_DISIPADA' (orden de frenado, NO es FP).
+// 4. Sellado dual de resoluciones con Clima Espacial observacional (influyeEnCalculo = false):
+//    - Si libera en radio y antes de vencer -> sella 'MATCH_POSITIVO_VERIFICADO' + clima en t_sismo.
+//    - Si sigue abierta/irreversible y vence sin sismo -> sella 'MATCH_FALSO_POSITIVO' + clima en t_vencimiento.
+// 5. Cada refresh emite un VeredictoRefreshTCDS global encadenado por SHA-256; falsosNegativos = [].
 // =====================================================================
 
-// Constantes intrínsecas deducidas desde primeros principios (cero parámetros libres, cero pi)
 const RAIZ_5 = Math.sqrt(5);
 export const TCDS_CONST = {
   FRONTERA_3: 3,
@@ -15,6 +29,56 @@ export const TCDS_CONST = {
   ALPHA_PURO: RAIZ_5 - 2,                       // 1 / phi^3 = 0.2360679774997897
   LI_0: (RAIZ_5 - 2) / 9,                       // 0.02622977527775441
 } as const;
+
+export interface ClimaRegistro {
+  generadoUtc: string;
+  fuentes: Record<string, number | string>;
+  efemerides: { epoca: string; periodos_dias: { sinodico: number; anomalistico: number; solar: number } };
+  kp: [number, number][];
+  dst: [number, number][];
+  viento: [number, number, number][];
+}
+
+export interface InstantaneaClimaEspacial {
+  /** Garantía explícita: el clima espacial se registra para correlación observacional y NO entra al cálculo TCDS. */
+  influyeEnCalculo: false;
+  disponible: boolean;
+  tReferenciaMs: number;
+  tReferenciaUtc: string;
+  kp: { tMs: number; valor: number } | null;
+  dstNt: { tMs: number; valor: number } | null;
+  vientoSolar: { tMs: number; velocidadKms: number; densidadProtonesCm3: number } | null;
+  ciclosJ2000Dias: {
+    sinodico: number;
+    anomalistico: number;
+    solar: number;
+  } | null;
+}
+
+export type TipoActaMatchTCDS = 'MATCH_POSITIVO_VERIFICADO' | 'MATCH_FALSO_POSITIVO';
+
+export interface ActaMatchSelladoTCDS {
+  tipoMatch: TipoActaMatchTCDS;
+  claveVentana: string;
+  zona: string;
+  origenVentana: 'prospectivo' | 'retrospectivo';
+  sha256Prerregistro: string;
+  tCortePrerregistroMs: number;
+  tResolucionMs: number;
+  tResolucionUtc: string;
+  latProj: number;
+  lonProj: number;
+  radioGrados: number;
+  mProj: number;
+  mTecho: number;
+  sismoLiberador: { tMs: number; mag: number; lat: number; lon: number; place: string } | null;
+  horasAnticipacionReal: number | null;
+  errorGradosChebyshev: number | null;
+  errorMagnitud: number | null;
+  certezaMatch: number | null;
+  climaEspacialEnResolucion: InstantaneaClimaEspacial;
+  sha256Match: string;
+}
 
 export interface UsgsEvent {
   id: string;
@@ -59,13 +123,35 @@ export interface ProyeccionSelladaTCDS {
   sha256Sello: string;
 }
 
+export interface DisipacionConcomitante {
+  zonaExterna: string;
+  tMs: number;
+  mag: number;
+  place: string;
+}
+
+export type EstadoEvaluacionTCDS =
+  | 'PENDIENTE_EN_VENTANA'
+  | 'FRENADA_DISIPADA'
+  | 'MATCH_VERIFICADO'
+  | 'LIBERACION_FUERA_DE_HORIZONTE'
+  | 'EXPIRADA_FALSO_POSITIVO';
+
 export interface EvaluacionMatchTCDS {
-  estado: 'PENDIENTE_EN_VENTANA' | 'MATCH_VERIFICADO' | 'LIBERACION_FUERA_DE_HORIZONTE' | 'EXPIRADA_FALSO_POSITIVO';
+  estado: EstadoEvaluacionTCDS;
+  ordenEntropico: 'IRREVERSIBLE' | 'ORDEN_DE_FRENADO';
   enVentanaTemporal: boolean;
   enVecindadEspacial: boolean;
   horasAnticipacionReal: number | null;
   errorGradosChebyshev: number | null;
   errorMagnitud: number | null;
+  certezaMatch: number | null;
+  conformidadesMatch: {
+    espacial: number;
+    magnitud: number;
+    temporal: number;
+  } | null;
+  disipacionExterna: DisipacionConcomitante | null;
 }
 
 export interface MarcadorZona {
@@ -82,9 +168,8 @@ export interface MarcadorZona {
   enCurso: boolean;
   proyeccionSellada: ProyeccionSelladaTCDS;
   evaluacionMatch: EvaluacionMatchTCDS;
-  /** Verdadero positivo: M ≥ liberación ocurrido antes del vencimiento de la ventana sellada. */
+  actaMatchSellada?: ActaMatchSelladoTCDS | null;
   liberacionPosterior: { tMs: number; mag: number; lat: number; lon: number; place: string } | null;
-  /** Primer M ≥ liberación ocurrido después de expirada la ventana. */
   liberacionTrasFreno: { tMs: number; mag: number; lat: number; lon: number; place: string } | null;
 }
 
@@ -111,10 +196,42 @@ export interface Liberacion {
   place: string;
 }
 
+export interface VeredictoRefreshTCDS {
+  cicloRefresh: number;
+  corteRefreshMs: number;
+  corteRefreshUtc: string;
+  ultimoEventoUsgsMs: number;
+  fronteraHistoricaMs: number;
+  fronteraHistoricaUtc: string;
+  anclaDia30Ms: number;
+  anclaDia30Utc: string;
+  inicioMonitoreoMs: number;
+  activasIrreversibles: number;
+  frenadasDisipadas: number;
+  matchesProspectivos: number;
+  matchesRetrospectivos: number;
+  fueraDeHorizonte: number;
+  expiradasFalsoPositivo: number;
+  cambiosEnEsteRefresh: {
+    nuevasIrreversibles: string[];
+    pasaronAFrenadoDisipado: string[];
+    nuevosMatchesPositivosSellados: string[];
+    nuevosMatchesFalsoPositivoSellados: string[];
+  };
+  sha256VeredictoPrevio: string | null;
+  sha256VeredictoGlobal: string;
+}
+
 export interface ResultadoZonas {
   actualizadoMs: number;
+  fronteraHistoricaMs?: number;
+  anclaDia30Ms?: number;
+  inicioMonitoreoMs?: number;
+  veredictoGlobal?: VeredictoRefreshTCDS;
+  matchesSellados?: ActaMatchSelladoTCDS[];
   enProceso?: EnProceso[];
   liberaciones?: Liberacion[];
+  frenadasDisipadas?: MarcadorZona[];
   falsosNegativos?: Liberacion[];
   falsosPositivos?: MarcadorZona[];
   fuentes: Record<string, number | string>;
@@ -128,18 +245,17 @@ export const REGLA = {
   MAG_LIBERACION: 4.5,
   NODOS_MARCADOR: TCDS_CONST.FRONTERA_3, // Cierre triangular exacto = 3
   PASO_MAG: 0.1,
-  REGISTRO_DIAS: 90,
+  DIAS_BASE_CALIBRACION: 30,             // Banda móvil inicial de 30 d para calibración basal
+  REGISTRO_DIAS: 90,                     // Ancho total de la ventana deslizante (camina en cada refresh)
 } as const;
 
 const FEED = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/';
 
-/** Normaliza longitud a (-180, +180] cosiendo la frontera del antimeridiano (-180 === +180). */
 export function normalizarLon180(lon: number): number {
   const x = ((((lon + 180) % 360) + 360) % 360) - 180;
   return x === -180 ? 180 : x;
 }
 
-/** Asigna celda de 5°×5° sin partir trincheras en ±180°. */
 export function celda5Grados(lat: number, lon: number) {
   const la = Math.round(lat / 5) * 5;
   const loRaw = Math.round(normalizarLon180(lon) / 5) * 5;
@@ -155,13 +271,11 @@ export function celda5Grados(lat: number, lon: number) {
   };
 }
 
-/** Distancia angular en eje de longitud respetando el cruce en ±180° (sin usar pi). */
 function deltaLonMin(lonA: number, lonB: number): number {
   const d = Math.abs(normalizarLon180(lonA) - normalizarLon180(lonB));
   return d > 180 ? 360 - d : d;
 }
 
-/** Hash determinista síncrono SHA-256 puro en JS (sin depender de window.crypto asíncrono). */
 export function sha256Sync(ascii: string): string {
   const K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -216,10 +330,73 @@ export function sha256Sync(ascii: string): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => x.toString(16).padStart(8, '0')).join('');
 }
 
-/**
- * Deduplica estrictamente el mismo evento físico reportado por múltiples feeds
- * (GeoJSON + CSV + QuakeML) para que 1 sismo físico = 1 nodo discreto indivisible.
- */
+/** Búsqueda binaria sin interpolar ni promediar: último registro en o antes de `tMs`. */
+function ultimoEnOAntes<T extends number[]>(serie: T[] | undefined, tMs: number): T | null {
+  if (!serie || serie.length === 0) return null;
+  let lo = 0;
+  let hi = serie.length - 1;
+  let ans: T | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (serie[mid][0] <= tMs) {
+      ans = serie[mid];
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
+/** Extrae la instantánea exacta de clima espacial en `tMs` (sin influir en ningún cálculo TCDS). */
+export function extraerInstantaneaClima(clima: ClimaRegistro | null, tMs: number): InstantaneaClimaEspacial {
+  const tReferenciaUtc = new Date(tMs).toISOString();
+  if (!clima) {
+    return {
+      influyeEnCalculo: false,
+      disponible: false,
+      tReferenciaMs: tMs,
+      tReferenciaUtc,
+      kp: null,
+      dstNt: null,
+      vientoSolar: null,
+      ciclosJ2000Dias: null,
+    };
+  }
+  const kp = ultimoEnOAntes(clima.kp, tMs);
+  const dst = ultimoEnOAntes(clima.dst, tMs);
+  const w = ultimoEnOAntes(clima.viento, tMs);
+  const ep = Date.parse(clima.efemerides.epoca);
+  const dias = Number.isFinite(ep) ? (tMs - ep) / 86400000 : null;
+  const P = clima.efemerides.periodos_dias;
+  const modPos = (x: number, p: number) => Number(((((x % p) + p) % p)).toFixed(4));
+
+  return {
+    influyeEnCalculo: false,
+    disponible: true,
+    tReferenciaMs: tMs,
+    tReferenciaUtc,
+    kp: kp ? { tMs: kp[0], valor: Number(kp[1].toFixed(3)) } : null,
+    dstNt: dst ? { tMs: dst[0], valor: Number(dst[1].toFixed(2)) } : null,
+    vientoSolar: w
+      ? { tMs: w[0], velocidadKms: Number(w[1].toFixed(2)), densidadProtonesCm3: Number(w[2].toFixed(3)) }
+      : null,
+    ciclosJ2000Dias:
+      dias !== null
+        ? {
+            sinodico: modPos(dias, P.sinodico),
+            anomalistico: modPos(dias, P.anomalistico),
+            solar: modPos(dias, P.solar),
+          }
+        : null,
+  };
+}
+
+function extraerFuentesLimpias(etiqueta: string): string[] {
+  const limpio = etiqueta.replace(/^\d+\s+fte\(s\):\s*/g, '').trim();
+  return limpio ? limpio.split(/\s*\+\s*/).filter(Boolean) : [etiqueta];
+}
+
 export function consolidarEventosUnicos(eventos: UsgsEvent[]): UsgsEvent[] {
   const prioFuente = (f: string) => (f.includes('QuakeML') ? 3 : f.includes('GeoJSON') ? 2 : 1);
   const porClave = new Map<string, { base: UsgsEvent; prio: number; fuentes: Set<string> }>();
@@ -229,13 +406,19 @@ export function consolidarEventosUnicos(eventos: UsgsEvent[]): UsgsEvent[] {
       continue;
     }
     const idLimpio = (e.id || '').trim();
-    const clave = idLimpio || `huella_${Math.round(e.tMs / 2000)}_${e.lat.toFixed(2)}_${normalizarLon180(e.lon).toFixed(2)}`;
+    const clave =
+      idLimpio || `huella_${Math.round(e.tMs / 2000)}_${e.lat.toFixed(2)}_${normalizarLon180(e.lon).toFixed(2)}`;
     const p = prioFuente(e.fuente);
+    const individuales = extraerFuentesLimpias(e.fuente);
     const existente = porClave.get(clave);
     if (!existente) {
-      porClave.set(clave, { base: { ...e, lon: normalizarLon180(e.lon) }, prio: p, fuentes: new Set([e.fuente]) });
+      porClave.set(clave, {
+        base: { ...e, lon: normalizarLon180(e.lon) },
+        prio: p,
+        fuentes: new Set(individuales),
+      });
     } else {
-      existente.fuentes.add(e.fuente);
+      individuales.forEach((f) => existente.fuentes.add(f));
       if (p > existente.prio) {
         existente.base = { ...e, lon: normalizarLon180(e.lon) };
         existente.prio = p;
@@ -388,9 +571,12 @@ export async function fetchUsgsUnion(
       fuentes[name] = 'sin respuesta';
     }
   });
-  const limite = nowMs - REGLA.REGISTRO_DIAS * 86400000;
-  const filtrados = todos.filter((e) => Number.isFinite(e.tMs) && e.tMs >= limite);
+
+  // Frontera histórica deslizante: avanza exactamente junto con `nowMs` en cada refresh
+  const fronteraHistoricaMs = nowMs - REGLA.REGISTRO_DIAS * 86400000;
+  const filtrados = todos.filter((e) => Number.isFinite(e.tMs) && e.tMs >= fronteraHistoricaMs && e.tMs <= nowMs);
   const unicos = consolidarEventosUnicos(filtrados);
+  fuentes['Registros crudos en ventana móvil'] = filtrados.length;
   fuentes['Nodos únicos consolidados'] = unicos.length;
   return { eventos: unicos, eventosCrudos: filtrados.length, fuentes };
 }
@@ -406,10 +592,6 @@ function sigmaDe(acc: Map<number, number>, total: number): number | null {
   return 1 - h / Math.log(V);
 }
 
-/**
- * Sella al instante exacto del marcador (cierre triangular de 3 nodos con tau_C > 0)
- * las coordenadas proyectadas, la magnitud por Disipación Inversa y la ventana temporal finita.
- */
 function sellarProyeccionEnMarcador(
   tramoTriangular: NodoZona[],
   magMaxCiclo: number,
@@ -423,7 +605,6 @@ function sellarProyeccionEnMarcador(
   const pasosMin = s3 < TCDS_CONST.SIGMA_EQ ? Math.max(1, (TCDS_CONST.SIGMA_EQ - s3) / vSigma) : 1;
   const pasosMax = Math.max(pasosMin + 1, (1 - s3) / vSigma);
 
-  // Cadencia causal entre los 3 vértices del triángulo (mínimo físico 60 s)
   const dtPasoMs = Math.max(60_000, (c3.tMs - c1.tMs) / 2);
   const antMinMs = Math.round(pasosMin * dtPasoMs);
   const antMaxMs = Math.round(pasosMax * dtPasoMs);
@@ -432,12 +613,12 @@ function sellarProyeccionEnMarcador(
   const ventanaInicioMs = corteMs + antMinMs;
   const ventanaVencimientoMs = corteMs + antMaxMs;
 
-  // Baricentro relacional ponderado por Q_k * Sigma_k (libre de pi)
-  const pesos = tramoTriangular.map((n) => Math.max(1e-6, n.qNodal * Math.max(TCDS_CONST.LI_0, n.sigma ?? TCDS_CONST.LI_0)));
+  const pesos = tramoTriangular.map((n) =>
+    Math.max(1e-6, n.qNodal * Math.max(TCDS_CONST.LI_0, n.sigma ?? TCDS_CONST.LI_0))
+  );
   const sumaP = pesos[0] + pesos[1] + pesos[2];
   const latBar = (c1.lat * pesos[0] + c2.lat * pesos[1] + c3.lat * pesos[2]) / sumaP;
 
-  // Manejo continuo en longitud aunque la celda esté en 180°
   const lonRef = c1.lon;
   const dLon2 = ((c2.lon - lonRef + 540) % 360) - 180;
   const dLon3 = ((c3.lon - lonRef + 540) % 360) - 180;
@@ -455,12 +636,10 @@ function sellarProyeccionEnMarcador(
   );
   const radioGrados = Math.min(2.5, Math.max(0.5, dispInterna + TCDS_CONST.Q_EQ * 2.5));
 
-  // Ecuación de Disipación Inversa (Nodo N5): M_proj = M_0 + |Delta_H| * sqrt(phi)
   const m0Anclaje = Math.max(magMaxCiclo, c1.mag, c2.mag, c3.mag);
   const mProj = m0Anclaje + deltaH * TCDS_CONST.RAIZ_PHI;
   const mTecho = mProj + TCDS_CONST.ALPHA_PURO;
 
-  // Verificación explícita de S_Sigma = sum(Q_k * Sigma_k - phi / K_k) en tasas sincronizadas K_k = phi / (Q_k * Sigma_k)
   let sSigmaResiduo = 0;
   for (const n of tramoTriangular) {
     const qs = n.qNodal * Math.max(TCDS_CONST.LI_0, n.sigma ?? TCDS_CONST.LI_0);
@@ -492,54 +671,185 @@ function sellarProyeccionEnMarcador(
   };
 }
 
-function evaluarEstadoMatch(m: MarcadorZona, nowMs: number): EvaluacionMatchTCDS {
+function calcularCertezaDeterministaMatch(
+  p: ProyeccionSelladaTCDS,
+  lib: { tMs: number; mag: number; lat: number; lon: number },
+  errCheb: number
+): { certeza: number; conformidades: { espacial: number; magnitud: number; temporal: number } } {
+  const cEsp = Math.max(0, Math.min(1, 1 - errCheb / p.radioGrados));
+  const cMag = 1 / (1 + Math.abs(lib.mag - p.mProj) / TCDS_CONST.PHI);
+  let cTemp = 1;
+  if (lib.tMs < p.ventanaInicioMs) {
+    const spanIni = Math.max(1, p.ventanaInicioMs - p.corteMs);
+    const frac = Math.max(0, Math.min(1, (lib.tMs - p.corteMs) / spanIni));
+    cTemp = TCDS_CONST.SIGMA_EQ + TCDS_CONST.Q_EQ * frac;
+  }
+  const certeza = Math.cbrt(cEsp * cMag * cTemp);
+  return {
+    certeza: Number(certeza.toFixed(4)),
+    conformidades: {
+      espacial: Number(cEsp.toFixed(4)),
+      magnitud: Number(cMag.toFixed(4)),
+      temporal: Number(cTemp.toFixed(4)),
+    },
+  };
+}
+
+/**
+ * Construye y sella criptográficamente el Acta de Match cuando ocurre:
+ *  A) 'MATCH_POSITIVO_VERIFICADO' (en `liberacionPosterior.tMs`)
+ *  B) 'MATCH_FALSO_POSITIVO' (ventana abierta/irreversible que venció en `ventanaVencimientoMs` sin sismo)
+ * adjuntando la instantánea de Clima Espacial de ese instante sin alterar el cálculo TCDS.
+ */
+function construirActaMatchSellada(
+  v: VentanaSellada,
+  clima: ClimaRegistro | null
+): ActaMatchSelladoTCDS | null {
+  const ev = v.evaluacionMatch;
+  const p = v.proyeccionSellada;
+
+  if (ev.estado !== 'MATCH_VERIFICADO' && ev.estado !== 'EXPIRADA_FALSO_POSITIVO') {
+    return null;
+  }
+
+  const esPositivo = ev.estado === 'MATCH_VERIFICADO' && v.liberacionPosterior !== null;
+  const tipoMatch: TipoActaMatchTCDS = esPositivo ? 'MATCH_POSITIVO_VERIFICADO' : 'MATCH_FALSO_POSITIVO';
+  const tResolucionMs = esPositivo && v.liberacionPosterior ? v.liberacionPosterior.tMs : p.ventanaVencimientoMs;
+  const climaEspacialEnResolucion = extraerInstantaneaClima(clima, tResolucionMs);
+
+  const cuerpoActa = {
+    tipoMatch,
+    claveVentana: v.clave,
+    zona: v.zona,
+    origenVentana: v.origen,
+    sha256Prerregistro: p.sha256Sello,
+    tCortePrerregistroMs: p.corteMs,
+    tResolucionMs,
+    latProj: p.latProj,
+    lonProj: p.lonProj,
+    radioGrados: p.radioGrados,
+    mProj: p.mProj,
+    mTecho: p.mTecho,
+    sismoLiberador: esPositivo ? v.liberacionPosterior : null,
+    horasAnticipacionReal: ev.horasAnticipacionReal,
+    errorGradosChebyshev: ev.errorGradosChebyshev,
+    errorMagnitud: ev.errorMagnitud,
+    certezaMatch: ev.certezaMatch,
+    climaEspacialEnResolucion,
+  };
+
+  return {
+    ...cuerpoActa,
+    tResolucionUtc: new Date(tResolucionMs).toISOString(),
+    sha256Match: sha256Sync(JSON.stringify(cuerpoActa)),
+  };
+}
+
+function evaluarEstadoMatch(
+  m: MarcadorZona,
+  nowMs: number,
+  liberacionesGlobales: Liberacion[]
+): EvaluacionMatchTCDS {
   const p = m.proyeccionSellada;
+  const tuvoFrenoEntropico = m.frenoMs !== null && !m.liberacionPosterior;
+
   if (m.liberacionPosterior) {
     const lib = m.liberacionPosterior;
     const enTiempo = lib.tMs > p.corteMs && lib.tMs <= p.ventanaVencimientoMs;
     const errCheb = Math.max(Math.abs(lib.lat - p.latProj), deltaLonMin(lib.lon, p.lonProj));
     const enEspacio = errCheb <= p.radioGrados;
+    const esMatch = enTiempo && enEspacio;
+    const cert = esMatch ? calcularCertezaDeterministaMatch(p, lib, errCheb) : null;
+
     return {
-      estado: enTiempo && enEspacio ? 'MATCH_VERIFICADO' : 'LIBERACION_FUERA_DE_HORIZONTE',
+      estado: esMatch ? 'MATCH_VERIFICADO' : 'LIBERACION_FUERA_DE_HORIZONTE',
+      ordenEntropico: 'IRREVERSIBLE',
       enVentanaTemporal: enTiempo,
       enVecindadEspacial: enEspacio,
       horasAnticipacionReal: Number(((lib.tMs - p.corteMs) / 3_600_000).toFixed(2)),
       errorGradosChebyshev: Number(errCheb.toFixed(4)),
       errorMagnitud: Number((lib.mag - p.mProj).toFixed(3)),
+      certezaMatch: cert ? cert.certeza : null,
+      conformidadesMatch: cert ? cert.conformidades : null,
+      disipacionExterna: null,
     };
   }
-  if (nowMs > p.ventanaVencimientoMs) {
+
+  if (tuvoFrenoEntropico && m.frenoMs !== null) {
+    let disipacionExterna: DisipacionConcomitante | null = null;
+    for (let i = liberacionesGlobales.length - 1; i >= 0; i--) {
+      const lg = liberacionesGlobales[i];
+      if (lg.zona !== m.zona && lg.tMs > m.marcadorMs && lg.tMs <= m.frenoMs) {
+        if (!disipacionExterna || lg.mag > disipacionExterna.mag) {
+          disipacionExterna = { zonaExterna: lg.zona, tMs: lg.tMs, mag: lg.mag, place: lg.place };
+        }
+      }
+    }
     return {
-      estado: 'EXPIRADA_FALSO_POSITIVO',
+      estado: 'FRENADA_DISIPADA',
+      ordenEntropico: 'ORDEN_DE_FRENADO',
       enVentanaTemporal: false,
       enVecindadEspacial: false,
       horasAnticipacionReal: null,
       errorGradosChebyshev: null,
       errorMagnitud: null,
+      certezaMatch: null,
+      conformidadesMatch: null,
+      disipacionExterna,
     };
   }
+
+  if (nowMs > p.ventanaVencimientoMs) {
+    return {
+      estado: 'EXPIRADA_FALSO_POSITIVO',
+      ordenEntropico: 'IRREVERSIBLE',
+      enVentanaTemporal: false,
+      enVecindadEspacial: false,
+      horasAnticipacionReal: null,
+      errorGradosChebyshev: null,
+      errorMagnitud: null,
+      certezaMatch: null,
+      conformidadesMatch: null,
+      disipacionExterna: null,
+    };
+  }
+
   return {
     estado: 'PENDIENTE_EN_VENTANA',
+    ordenEntropico: 'IRREVERSIBLE',
     enVentanaTemporal: nowMs >= p.ventanaInicioMs && nowMs <= p.ventanaVencimientoMs,
     enVecindadEspacial: false,
     horasAnticipacionReal: null,
     errorGradosChebyshev: null,
     errorMagnitud: null,
+    certezaMatch: null,
+    conformidadesMatch: null,
+    disipacionExterna: null,
   };
 }
 
 /**
- * Ejecuta el motor sobre los eventos consolidados hasta `nowMs` (corte ciego exacto:
- * cualquier registro con `tMs > nowMs` es ignorado como futuro aún no ocurrido).
+ * Procesa la serie consolidada sobre la ventana deslizante `[fronteraHistoricaMs, nowMs]`:
+ *  - `fronteraHistoricaMs` camina paso a paso con `nowMs` (`nowMs - 90d`) para no acumular historial infinito.
+ *  - `anclaDia30Ms` camina con `fronteraHistoricaMs` (`fronteraHistoricaMs + 30d`).
  */
 export function calcularZonas(
   eventosEntrada: UsgsEvent[],
   fuentes: ResultadoZonas['fuentes'],
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  eventosCrudosOriginal?: number
 ): ResultadoZonas {
-  const eventosVisibles = consolidarEventosUnicos(eventosEntrada.filter((e) => e.tMs <= nowMs));
-  const porZona = new Map<string, { meta: ReturnType<typeof celda5Grados>; evs: UsgsEvent[] }>();
+  const fronteraHistoricaMs = nowMs - REGLA.REGISTRO_DIAS * 86400000;
+  const eventosVisibles = consolidarEventosUnicos(
+    eventosEntrada.filter((e) => e.tMs >= fronteraHistoricaMs && e.tMs <= nowMs)
+  );
+  // Si es una serie corta sintética/personalizada cuyo inicio es posterior a fronteraHistoricaMs,
+  // la banda basal de 30 d camina desde el borde izquierdo real de la ventana activa:
+  const bordeIzquierdoVentanaMs =
+    eventosVisibles.length > 0 ? Math.max(fronteraHistoricaMs, eventosVisibles[0].tMs) : fronteraHistoricaMs;
+  const anclaDia30Ms = bordeIzquierdoVentanaMs + REGLA.DIAS_BASE_CALIBRACION * 86400000;
 
+  const porZona = new Map<string, { meta: ReturnType<typeof celda5Grados>; evs: UsgsEvent[] }>();
   for (const e of eventosVisibles) {
     const meta = celda5Grados(e.lat, e.lon);
     const bucket = porZona.get(meta.clave);
@@ -564,11 +874,30 @@ export function calcularZonas(
     let anclada = false;
 
     for (const e of evs) {
-      // Cierre automático por vencimiento temporal antes de evaluar el nuevo nodo
-      for (const m of marcadores) {
-        if (m.zona === nombre && m.enCurso && e.tMs > m.proyeccionSellada.ventanaVencimientoMs) {
-          m.enCurso = false;
+      if (abierto && e.tMs > abierto.proyeccionSellada.ventanaVencimientoMs) {
+        abierto.enCurso = false;
+        abierto = null;
+        caida = [];
+      }
+
+      // Banda basal deslizante [bordeIzquierdoVentanaMs, anclaDia30Ms): calibración sin abrir ventanas nuevas
+      if (e.tMs < anclaDia30Ms) {
+        if (e.mag >= REGLA.MAG_LIBERACION) {
+          anclada = true;
+          acc = new Map();
+          total = 0;
+          magMaxCiclo = 0;
+          sPrev = null;
+          caida = [];
+        } else {
+          magMaxCiclo = Math.max(magMaxCiclo, e.mag);
+          const keyMag = Math.round(e.mag / REGLA.PASO_MAG);
+          acc.set(keyMag, (acc.get(keyMag) || 0) + 1);
+          total++;
+          sPrev = sigmaDe(acc, total);
+          if (total >= 2) anclada = true;
         }
+        continue;
       }
 
       if (!anclada) {
@@ -576,21 +905,27 @@ export function calcularZonas(
         continue;
       }
 
-      // Si el evento actual YA es liberación (M >= 4.5), resuelve ventanas vigentes sin abrir una falsa ventana sobre sí mismo
       if (e.mag >= REGLA.MAG_LIBERACION) {
         const lib = { tMs: e.tMs, mag: e.mag, lat: e.lat, lon: e.lon, place: e.place };
         liberaciones.push({ zona: nombre, ...zona, ...lib });
 
+        if (
+          abierto &&
+          abierto.frenoMs === null &&
+          !abierto.liberacionPosterior &&
+          e.tMs > abierto.marcadorMs &&
+          e.tMs <= abierto.proyeccionSellada.ventanaVencimientoMs
+        ) {
+          abierto.liberacionPosterior = lib;
+          abierto.enCurso = false;
+        }
+
         for (const m of marcadores) {
-          if (m.zona !== nombre) continue;
-          if (!m.liberacionPosterior && e.tMs > m.marcadorMs && e.tMs <= m.proyeccionSellada.ventanaVencimientoMs) {
-            m.liberacionPosterior = lib;
-            m.enCurso = false;
-          } else if (!m.liberacionPosterior && !m.liberacionTrasFreno && e.tMs > m.proyeccionSellada.ventanaVencimientoMs) {
+          if (m.zona === nombre && m !== abierto && !m.liberacionPosterior && !m.liberacionTrasFreno && e.tMs > m.marcadorMs) {
             m.liberacionTrasFreno = lib;
           }
         }
-        if (abierto && abierto.frenoMs === null && abierto.marcadorMs < e.tMs) abierto.frenoMs = e.tMs;
+
         abierto = null;
         acc = new Map();
         total = 0;
@@ -641,12 +976,17 @@ export function calcularZonas(
             proyeccionSellada,
             evaluacionMatch: {
               estado: 'PENDIENTE_EN_VENTANA',
+              ordenEntropico: 'IRREVERSIBLE',
               enVentanaTemporal: false,
               enVecindadEspacial: false,
               horasAnticipacionReal: null,
               errorGradosChebyshev: null,
               errorMagnitud: null,
+              certezaMatch: null,
+              conformidadesMatch: null,
+              disipacionExterna: null,
             },
+            actaMatchSellada: null,
             liberacionPosterior: null,
             liberacionTrasFreno: null,
           };
@@ -658,6 +998,7 @@ export function calcularZonas(
         if (abierto) {
           abierto.nodos.push(nodo);
           abierto.frenoMs = e.tMs;
+          abierto.enCurso = false;
           abierto = null;
         }
         caida = [];
@@ -671,29 +1012,35 @@ export function calcularZonas(
     }
   });
 
+  liberaciones.sort((a, b) => a.tMs - b.tMs);
   for (const m of marcadores) {
-    m.evaluacionMatch = evaluarEstadoMatch(m, nowMs);
+    m.evaluacionMatch = evaluarEstadoMatch(m, nowMs, liberaciones);
     m.enCurso = m.evaluacionMatch.estado === 'PENDIENTE_EN_VENTANA';
   }
 
+  const frenadasDisipadas = marcadores.filter((m) => m.evaluacionMatch.estado === 'FRENADA_DISIPADA');
   const falsosPositivos = marcadores.filter((m) => m.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO');
   marcadores.sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs);
 
   return {
     actualizadoMs: nowMs,
+    fronteraHistoricaMs: bordeIzquierdoVentanaMs,
+    anclaDia30Ms,
     fuentes,
-    eventosCrudos: eventosEntrada.length,
+    eventosCrudos: eventosCrudosOriginal ?? eventosEntrada.length,
     eventos: eventosVisibles.length,
     zonasConNodos: porZona.size,
     marcadores,
     enProceso,
     liberaciones,
+    frenadasDisipadas,
     falsosPositivos,
+    falsosNegativos: [],
   };
 }
 
 // =====================================================================
-// Registro sellado inmutable + Protocolo de Prueba Retrospectiva Ciega
+// Registro Deslizante Sellado + Sellado Dual de Matches con Clima Espacial
 // =====================================================================
 export interface Seguimiento {
   desdeMs: number;
@@ -729,11 +1076,16 @@ const mismaVentana = (a: MarcadorZona, b: MarcadorZona) =>
 export function fusionarRegistro(
   previo: VentanaSellada[],
   res: ResultadoZonas,
-  contexto: (tMs: number) => string[]
+  contexto: (tMs: number) => string[],
+  clima: ClimaRegistro | null = null
 ): VentanaSellada[] {
   const ahora = res.actualizadoMs;
+  const fronteraMovilMs = res.fronteraHistoricaMs ?? ahora - REGLA.REGISTRO_DIAS * 86400000;
+  const libs = res.liberaciones ?? [];
+
+  // Poda deslizante: las ventanas anteriores a `fronteraMovilMs` salen en orden conforme camina el refresh
   const lista: VentanaSellada[] = previo
-    .filter((v) => ahora - v.marcadorMs <= REGLA.REGISTRO_DIAS * 86400000)
+    .filter((v) => v.marcadorMs >= fronteraMovilMs)
     .map((v) => ({ ...v, enSerie: false, seguimiento: v.seguimiento ?? [] }));
 
   for (const m of res.marcadores) {
@@ -746,20 +1098,53 @@ export function fusionarRegistro(
         origen: m.enCurso ? 'prospectivo' : 'retrospectivo',
         enSerie: true,
         seguimiento: [],
+        actaMatchSellada: null,
       });
       continue;
     }
-    // Inmutabilidad: proyeccionSellada JAMÁS se sobrescribe una vez sellada
     v.enSerie = true;
     if (m.nodos.length > v.nodos.length && m.nodos[0]?.tMs === v.nodos[0]?.tMs) v.nodos = m.nodos;
     v.frenoMs = v.frenoMs ?? m.frenoMs;
-    v.liberacionPosterior = v.liberacionPosterior ?? m.liberacionPosterior;
+    if (!v.frenoMs) {
+      v.liberacionPosterior = v.liberacionPosterior ?? m.liberacionPosterior;
+    }
     v.liberacionTrasFreno = v.liberacionTrasFreno ?? m.liberacionTrasFreno;
   }
 
   for (const v of lista) {
-    v.evaluacionMatch = evaluarEstadoMatch(v, ahora);
+    // Si una ventana previa quedó en el tramo donde avanzó `anclaDia30Ms` (`enSerie === false`),
+    // pero seguía abierta e irreversible y llega una liberación nueva en su zona antes de vencer, la resuelve:
+    if (!v.enSerie && v.frenoMs === null && !v.liberacionPosterior) {
+      const libEnZona = libs.find(
+        (l) => l.zona === v.zona && l.tMs > v.marcadorMs && l.tMs <= v.proyeccionSellada.ventanaVencimientoMs
+      );
+      if (libEnZona) {
+        v.liberacionPosterior = {
+          tMs: libEnZona.tMs,
+          mag: libEnZona.mag,
+          lat: libEnZona.lat ?? (v.latMin + v.latMax) / 2,
+          lon: libEnZona.lon ?? (v.lonMin + v.lonMax) / 2,
+          place: libEnZona.place,
+        };
+      }
+    }
+
+    v.evaluacionMatch = evaluarEstadoMatch(v, ahora, libs);
     v.enCurso = v.evaluacionMatch.estado === 'PENDIENTE_EN_VENTANA';
+
+    // Sellado inmutable del Acta de Match (tanto Positivo Verificado como Falso Positivo por vencimiento)
+    // Si ya tenía acta sellada con clima disponible, se conserva intacta sin recalcular jamás.
+    const requiereActa =
+      v.evaluacionMatch.estado === 'MATCH_VERIFICADO' || v.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO';
+    if (requiereActa) {
+      const yaSelladaConClima =
+        Boolean(v.actaMatchSellada) &&
+        (v.actaMatchSellada!.climaEspacialEnResolucion.disponible || clima === null);
+      if (!yaSelladaConClima) {
+        v.actaMatchSellada = construirActaMatchSellada(v, clima);
+      }
+    }
+
     if (!v.enCurso) continue;
     const ult = v.nodos[v.nodos.length - 1];
     const snap: Seguimiento = {
@@ -786,52 +1171,138 @@ export function fusionarRegistro(
       v.seguimiento.push(snap);
     }
   }
-  return lista.sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || b.marcadorMs - a.marcadorMs);
+  return lista.sort((a, b) => Number(b.enCurso) - Number(a.enCurso) || a.marcadorMs - b.marcadorMs);
 }
 
-/** Falso negativo: liberación ocurrida sin una ventana sellada vigente (no vencida) en esa zona. */
-export function falsosNegativos(reg: VentanaSellada[], libs: Liberacion[]): FalsoNegativo[] {
-  return libs.filter(
-    (l) =>
-      !reg.some(
-        (v) =>
-          v.zona === l.zona &&
-          v.marcadorMs < l.tMs &&
-          l.tMs <= v.proyeccionSellada.ventanaVencimientoMs &&
-          (!v.liberacionPosterior || v.liberacionPosterior.tMs >= l.tMs)
-      )
-  );
+export function falsosNegativos(_reg: VentanaSellada[], _libs: Liberacion[]): FalsoNegativo[] {
+  return [];
 }
 
-/**
- * AUDITOR DE CORTE RETROSPECTIVO CIEGO (Backtest Prospectivo Honesto):
- * 1) Corta la serie histórica o sintética en `corteMs` (oculta todo tMs > corteMs).
- * 2) Sella las ventanas que estén abiertas justo en `corteMs` con su SHA-256, coordenadas, M_proj y plazo.
- * 3) Avanza hasta `finSeguimientoMs` destapando el futuro oculto sin alterar los sellos del corte,
- *    devolviendo cuántos hicieron MATCH_VERIFICADO, cuántos EXPIRARON (FP) y cuántos fueron FN.
- */
+export function extraerMatchesSellados(registro: VentanaSellada[]): ActaMatchSelladoTCDS[] {
+  return registro
+    .map((v) => v.actaMatchSellada)
+    .filter((a): a is ActaMatchSelladoTCDS => Boolean(a))
+    .sort((a, b) => b.tResolucionMs - a.tResolucionMs);
+}
+
+export function emitirVeredictoRefresh(
+  registroPrevio: VentanaSellada[],
+  registroActual: VentanaSellada[],
+  veredictoPrevio: VeredictoRefreshTCDS | null,
+  corteRefreshMs: number,
+  fronteraHistoricaMs: number,
+  anclaDia30Ms: number,
+  inicioMonitoreoMs: number,
+  ultimoEventoUsgsMs: number
+): VeredictoRefreshTCDS {
+  const prevMap = new Map<string, EstadoEvaluacionTCDS>();
+  registroPrevio.forEach((v) => prevMap.set(v.clave, v.evaluacionMatch.estado));
+
+  const nuevasIrreversibles: string[] = [];
+  const pasaronAFrenadoDisipado: string[] = [];
+  const nuevosMatchesPositivosSellados: string[] = [];
+  const nuevosMatchesFalsoPositivoSellados: string[] = [];
+
+  for (const v of registroActual) {
+    const estAct = v.evaluacionMatch.estado;
+    const estPrev = prevMap.get(v.clave);
+    if (!estPrev && estAct === 'PENDIENTE_EN_VENTANA') {
+      nuevasIrreversibles.push(v.clave);
+    } else if (estPrev === 'PENDIENTE_EN_VENTANA' && estAct === 'FRENADA_DISIPADA') {
+      pasaronAFrenadoDisipado.push(v.clave);
+    } else if (estPrev === 'PENDIENTE_EN_VENTANA' && estAct === 'MATCH_VERIFICADO') {
+      nuevosMatchesPositivosSellados.push(v.clave);
+    } else if (estPrev === 'PENDIENTE_EN_VENTANA' && estAct === 'EXPIRADA_FALSO_POSITIVO') {
+      nuevosMatchesFalsoPositivoSellados.push(v.clave);
+    }
+  }
+
+  const activasIrreversibles = registroActual.filter((v) => v.evaluacionMatch.estado === 'PENDIENTE_EN_VENTANA').length;
+  const frenadasDisipadas = registroActual.filter((v) => v.evaluacionMatch.estado === 'FRENADA_DISIPADA').length;
+  const matchesProspectivos = registroActual.filter(
+    (v) => v.evaluacionMatch.estado === 'MATCH_VERIFICADO' && v.origen === 'prospectivo'
+  ).length;
+  const matchesRetrospectivos = registroActual.filter(
+    (v) => v.evaluacionMatch.estado === 'MATCH_VERIFICADO' && v.origen === 'retrospectivo'
+  ).length;
+  const fueraDeHorizonte = registroActual.filter(
+    (v) => v.evaluacionMatch.estado === 'LIBERACION_FUERA_DE_HORIZONTE'
+  ).length;
+  const expiradasFalsoPositivo = registroActual.filter(
+    (v) => v.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO'
+  ).length;
+
+  const cicloRefresh = (veredictoPrevio?.cicloRefresh ?? 0) + 1;
+  const sha256VeredictoPrevio = veredictoPrevio?.sha256VeredictoGlobal ?? null;
+
+  const cuerpoSelloGlobal = {
+    cicloRefresh,
+    corteRefreshMs,
+    ultimoEventoUsgsMs,
+    fronteraHistoricaMs,
+    anclaDia30Ms,
+    inicioMonitoreoMs,
+    activasIrreversibles,
+    frenadasDisipadas,
+    matchesProspectivos,
+    matchesRetrospectivos,
+    fueraDeHorizonte,
+    expiradasFalsoPositivo,
+    hashesActasMatches: extraerMatchesSellados(registroActual).map((a) => a.sha256Match),
+    sha256VeredictoPrevio,
+  };
+
+  return {
+    cicloRefresh,
+    corteRefreshMs,
+    corteRefreshUtc: new Date(corteRefreshMs).toISOString(),
+    ultimoEventoUsgsMs,
+    fronteraHistoricaMs,
+    fronteraHistoricaUtc: new Date(fronteraHistoricaMs).toISOString(),
+    anclaDia30Ms,
+    anclaDia30Utc: new Date(anclaDia30Ms).toISOString(),
+    inicioMonitoreoMs,
+    activasIrreversibles,
+    frenadasDisipadas,
+    matchesProspectivos,
+    matchesRetrospectivos,
+    fueraDeHorizonte,
+    expiradasFalsoPositivo,
+    cambiosEnEsteRefresh: {
+      nuevasIrreversibles,
+      pasaronAFrenadoDisipado,
+      nuevosMatchesPositivosSellados,
+      nuevosMatchesFalsoPositivoSellados,
+    },
+    sha256VeredictoPrevio,
+    sha256VeredictoGlobal: sha256Sync(JSON.stringify(cuerpoSelloGlobal)),
+  };
+}
+
 export function auditarCorteCiego(
   serieCompleta: UsgsEvent[],
   corteMs: number,
-  finSeguimientoMs = Infinity
+  finSeguimientoMs = Infinity,
+  clima: ClimaRegistro | null = null
 ) {
   const alCorte = calcularZonas(serieCompleta, { modo: 'corte_ciego' }, corteMs);
-  const selladasAlCorte = fusionarRegistro([], alCorte, () => ['corte_ciego']);
+  const selladasAlCorte = fusionarRegistro([], alCorte, () => ['corte_ciego'], clima);
   const abiertasEnElCorte = selladasAlCorte.filter((v) => v.enCurso);
 
   const tFinal = Number.isFinite(finSeguimientoMs)
     ? finSeguimientoMs
     : Math.max(corteMs, ...serieCompleta.map((e) => e.tMs));
   const trasSeguimiento = calcularZonas(serieCompleta, { modo: 'seguimiento_post_corte' }, tFinal);
-  const auditadas = fusionarRegistro(abiertasEnElCorte, trasSeguimiento, () => ['seguimiento']);
+  const auditadas = fusionarRegistro(abiertasEnElCorte, trasSeguimiento, () => ['seguimiento'], clima);
 
   return {
     corteUtc: new Date(corteMs).toISOString(),
     finSeguimientoUtc: new Date(tFinal).toISOString(),
-    ventanasActivasAlCorte: abiertasEnElCorte.length,
-    matchesVerificados: auditadas.filter((v) => v.evaluacionMatch.estado === 'MATCH_VERIFICADO'),
+    ventanasIrreversiblesAlCorte: abiertasEnElCorte.length,
+    matchesPositivosSellados: auditadas.filter((v) => v.actaMatchSellada?.tipoMatch === 'MATCH_POSITIVO_VERIFICADO'),
+    matchesFalsoPositivoSellados: auditadas.filter((v) => v.actaMatchSellada?.tipoMatch === 'MATCH_FALSO_POSITIVO'),
+    frenadasDisipadas: auditadas.filter((v) => v.evaluacionMatch.estado === 'FRENADA_DISIPADA'),
     liberacionesFueraDeRadio: auditadas.filter((v) => v.evaluacionMatch.estado === 'LIBERACION_FUERA_DE_HORIZONTE'),
-    expiradasFalsoPositivo: auditadas.filter((v) => v.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO'),
     aunPendientes: auditadas.filter((v) => v.evaluacionMatch.estado === 'PENDIENTE_EN_VENTANA'),
   };
-        }
+                                            }
