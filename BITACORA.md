@@ -183,3 +183,13 @@ Las intervenciones anteriores al PR #3 (2026-12-04) no quedaron registradas aqu�
 - Referencia: PR rama motor-v2-actas
 - Hash previo: 318656225395938c9664c46d38eb18a475bdd54842f617bc1f76b4ddc65c01b1
 - Hash: 4f01bb5e3d2eb0b7f73e0686dedfed191813d748afba269d43e45d2de4451aaf
+
+## 0018 · 2026-12-08 13:40 UTC-6
+- Solicitante: Genaro Carrasco Ozuna
+- Agente: Claude (Anthropic) · Claude Opus 5.5
+- Solicitud: Incluir la capa de cotejo transversal por nodo (src/tcdsNodos.ts, de solo lectura) MUY POR ENCIMA de todo en la vista TCDS y en el JSON exportado, sin alterar cálculo, estado, contadores, actas ni avisos de las ventanas regionales v2; la interfaz no recalcula: renderiza lo que entrega procesarRefreshCotejoNodos(). Crear CotejoNodosTcds.tsx y editar mínimamente ZonasTcds.tsx (solo useZonasTcds), TcdsPanel.tsx, App.tsx y BITACORA.md.
+- Estado previo: El autor subió src/tcdsNodos.ts en el commit 751064f de main (sin entrada de bitácora propia). Ese archivo no compila con tsc --noEmit: línea 217, 'let magTecho = REGLA.MAG_LIBERACION' toma el tipo literal 4.5 (REGLA es 'as const') y luego recibe e.mag (error TS2322). El error ya está en main antes de esta intervención.
+- Intervención entregada: ZonasTcds.tsx (solo useZonasTcds): leerEstadoNodos/guardarEstadoNodos en 'geosigma_cotejo_nodos_v1' (valida version === 1), estado cotejoNodos, y con eventos.length > 0 procesarRefreshCotejoNodos(leerEstadoNodos(), eventos, now) con el mismo arreglo y la misma marca del refresh, sin segunda descarga; el hook devuelve { res, cargando, clima, cotejoNodos }. Nuevo CotejoNodosTcds.tsx: veredicto transversal, tiro global G → G + 1 y su última resolución, marcador en vivo por nodo y dos desplegables (historial de tiros resueltos; tiros activos con onLocate a latProj/lonProj). TcdsPanel.tsx: prop cotejoNodos y CotejoNodosTcds arriba de ZonasTcds. App.tsx: cotejoNodos al panel y cotejo_transversal_nodos en exportJSON justo encima de zonas_tcds. No se tocaron tcdsZonas.ts, tcdsNodos.ts, avisos.ts ni Globe3D.tsx; por eso tsc --noEmit sigue con el error TS2322 de tcdsNodos.ts:217 (vite build pasa). Prueba local con public/serie_usgs.json en dos cortes: ciclo 2, 22 tiros nodales evaluados (13 match, 9 FP por desvío), tiro global VALIDADO_UN_TIRO.
+- Referencia: PR rama cotejo-nodos
+- Hash previo: 4f01bb5e3d2eb0b7f73e0686dedfed191813d748afba269d43e45d2de4451aaf
+- Hash: 87f39fd08630cc49890aeaa593ddc75ab1417a59343ba9df2ed0c5164e6b0cca

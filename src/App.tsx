@@ -791,6 +791,13 @@ export default function App() {
         zonas_en_ventana_24h: activeZones24h.length,
         zonas_fuera_de_ventana_24h: expiredZones.length
       },
+      cotejo_transversal_nodos: zonasTcds.cotejoNodos
+        ? {
+            veredicto: zonasTcds.cotejoNodos.veredicto,
+            tiros_activos_esperando_refresh: zonasTcds.cotejoNodos.tirosActivos,
+            historial_resoluciones_un_tiro: zonasTcds.cotejoNodos.historialResoluciones
+          }
+        : null,
       zonas_tcds: zonasTcds.res,
       zonas_activas_24h: activeZones24h,
       registros_pasados_fuera_ventana: expiredZones
@@ -1359,6 +1366,7 @@ export default function App() {
               <TcdsPanel onClose={() => setIsProspectiveOpen(false)} zonas={zonasTcds.res}
                 cargando={zonasTcds.cargando}
                 clima={zonasTcds.clima}
+                cotejoNodos={zonasTcds.cotejoNodos}
                 onLocate={(lat, lon) => globeRef.current?.flyTo(lat, lon, 1.95)}
               />
             </motion.aside>
