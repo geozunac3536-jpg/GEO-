@@ -88,6 +88,11 @@ function registroCambio(a: VentanaSellada[], b: VentanaSellada[]): boolean {
   return false;
 }
 import { avisarCambios } from '../avisos';
+import {
+  procesarRefreshCotejoNodos,
+  type EstadoPersistenciaNodosTCDS,
+  type ResultadoCotejoNodos
+} from '../tcdsNodos';
 
 let climaCache: ClimaRegistro | null = null;
 async function cargarClima(nowMs: number): Promise<ClimaRegistro | null> {
@@ -135,6 +140,25 @@ function contexto(c: ClimaRegistro | null, t: number): string[] {
 const REFRESCO_MS = 10 * 60 * 1000;
 
 export function useZonasTcds() {
+  // Cotejo transversal por nodo (src/tcdsNodos.ts): estado persistido aparte del registro de ventanas.
+  const CLAVE_NODOS = 'geosigma_cotejo_nodos_v1';
+  const leerEstadoNodos = (): EstadoPersistenciaNodosTCDS | null => {
+    try {
+      const raw = localStorage.getItem(CLAVE_NODOS);
+      const parsed = raw ? (JSON.parse(raw) as EstadoPersistenciaNodosTCDS) : null;
+      return parsed?.version === 1 ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const guardarEstadoNodos = (estado: EstadoPersistenciaNodosTCDS) => {
+    try {
+      localStorage.setItem(CLAVE_NODOS, JSON.stringify(estado));
+    } catch {
+      /* almacenamiento no disponible */
+    }
+  };
+  const [cotejoNodos, setCotejoNodos] = useState<ResultadoCotejoNodos | null>(null);
   const [res, setRes] = useState<ResultadoZonas | null>(null);
   const [clima, setClima] = useState<ClimaRegistro | null>(null);
   const [cargando, setCargando] = useState(false);
@@ -196,6 +220,12 @@ export function useZonasTcds() {
         };
         setRes(r);
         if (eventos.length > 0) void avisarCambios(r);
+        // mismo arreglo `eventos` y misma marca `now` del refresh: sin segunda descarga a USGS
+        if (eventos.length > 0) {
+          const resNodos = procesarRefreshCotejoNodos(leerEstadoNodos(), eventos, now);
+          guardarEstadoNodos(resNodos.estado);
+          setCotejoNodos(resNodos);
+        }
         setCargando(false);
       }
     };
@@ -206,7 +236,7 @@ export function useZonasTcds() {
       window.clearInterval(id);
     };
   }, []);
-  return { res, cargando, clima };
+  return { res, cargando, clima, cotejoNodos };
 }
 
 const utc = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
