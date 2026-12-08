@@ -405,8 +405,16 @@ export default function App() {
           latMax: m.latMax,
           lonMin: m.lonMin,
           lonMax: m.lonMax,
-          estado: (m.liberacionPosterior ? 'vp' : m.enCurso ? 'abierta' : 'freno') as 'abierta' | 'freno' | 'vp'
+          estado: (m.evaluacionMatch?.estado === 'MATCH_VERIFICADO' || Boolean(m.liberacionPosterior)
+            ? 'vp'
+            : m.frenoMs
+              ? 'freno'
+              : 'abierta') as 'abierta' | 'freno' | 'vp',
+          dibujar: m.evaluacionMatch?.estado === 'MATCH_VERIFICADO' || Boolean(m.liberacionPosterior) || m.enCurso === true
         }))
+        // las ventanas expiradas (EXPIRADA_FALSO_POSITIVO) no se dibujan como abiertas ni como freno
+        .filter((w) => w.dibujar)
+        .map(({ dibujar: _dibujar, ...w }) => w)
         // orden de dibujo: verdaderos positivos abajo, ventanas abiertas arriba
         .sort((a, b) => ['vp', 'freno', 'abierta'].indexOf(a.estado) - ['vp', 'freno', 'abierta'].indexOf(b.estado)),
     [zonasTcds.res]
@@ -1202,35 +1210,24 @@ export default function App() {
         total_zonas_monitoreadas: data?.mapa_global.length || 0,
         zonas_en_ventana_24h: activeZones24h.length,
         zonas_fuera_de_ventana_24h: expiredZones.length,
-        cuadrantes_prospectivos_led: prospectiveQuadrants.map((q) => ({
-          id: q.id,
-          cuadrante: q.quadrantLabel,
-          lat: q.lat,
-          lng: q.lng,
-          nombre_referencia: q.nombre,
-          tier: q.tier,
-          nivel_riesgo: q.riskLevel,
-          fecha_probable_utc: q.probableIso,
-          fecha_probable: q.fechaProbable,
-          rango_fechas: q.rangoFechas,
-          horizonte: q.horizonLabel,
-          magnitud_proyectada: q.magProyectada,
-          vft_local: q.vftLocal,
-          b_local: q.bLocal,
-          mag_max: q.mag_max,
-          score_tcds: q.score_tcds,
-          psi: q.psi ?? null,
-          ventana: q.ventana,
-          en_ventana_24h: q.inWindow,
-          match_en_vivo: q.matchedLive || null
-        })),
         matches_prospectivos_en_vivo: matchedList,
         cola_preregistros_prospectivos: preregQueue
       },
-      zonas_activas_24h: activeZones24h.map((z) => ({
-        ...z,
-        proyeccion_matematica: evaluateProspectiveRisk(z)
-      })),
+      zonas_tcds: zonasTcds.res
+        ? {
+            actualizado_utc: new Date(zonasTcds.res.actualizadoMs).toISOString(),
+            marcadores: zonasTcds.res.marcadores,
+            enProceso: zonasTcds.res.enProceso ?? [],
+            falsosPositivos: zonasTcds.res.marcadores.filter(
+              (m) => m.evaluacionMatch?.estado === 'EXPIRADA_FALSO_POSITIVO'
+            ),
+            falsosNegativos: zonasTcds.res.falsosNegativos ?? [],
+            eventos: zonasTcds.res.eventos,
+            eventosCrudos: zonasTcds.res.eventosCrudos ?? null,
+            fuentes: zonasTcds.res.fuentes
+          }
+        : null,
+      zonas_activas_24h: activeZones24h,
       registros_pasados_fuera_ventana: expiredZones,
       bitacora_prospectiva_deltas: prospectiveLog
     };

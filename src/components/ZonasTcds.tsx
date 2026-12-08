@@ -10,6 +10,7 @@ import {
   REGLA,
   ResultadoZonas,
   MarcadorZona,
+  EvaluacionMatchTCDS,
   VentanaSellada
 } from '../tcdsZonas';
 
@@ -17,7 +18,9 @@ const CLAVE_REGISTRO = 'geosigma_registro_ventanas_v1';
 function leerRegistro(): VentanaSellada[] {
   try {
     const raw = localStorage.getItem(CLAVE_REGISTRO);
-    return raw ? (JSON.parse(raw) as VentanaSellada[]) : [];
+    return raw
+      ? (JSON.parse(raw) as VentanaSellada[]).filter((v) => Boolean(v && v.proyeccionSellada && v.evaluacionMatch))
+      : [];
   } catch {
     return [];
   }
@@ -139,18 +142,28 @@ const Marcador: React.FC<{
 }> = ({ m, nowMs, clima, onLocate }) => {
   const v = m as VentanaSellada;
   const ult = m.nodos[m.nodos.length - 1];
+  const ps = m.proyeccionSellada;
+  const ev = m.evaluacionMatch;
+  const etiqueta: Record<EvaluacionMatchTCDS['estado'], string> = {
+    PENDIENTE_EN_VENTANA: 'Ventana abierta · sellada',
+    MATCH_VERIFICADO: 'Match verificado (VP)',
+    LIBERACION_FUERA_DE_HORIZONTE: 'Liberación fuera de horizonte',
+    EXPIRADA_FALSO_POSITIVO: 'Expirada sin liberación (FP)'
+  };
+  const colorEstado: Record<EvaluacionMatchTCDS['estado'], string> = {
+    PENDIENTE_EN_VENTANA: 'text-sky-400',
+    MATCH_VERIFICADO: 'text-teal-400',
+    LIBERACION_FUERA_DE_HORIZONTE: 'text-orange-400',
+    EXPIRADA_FALSO_POSITIVO: 'text-rose-400'
+  };
   return (
     <div
       className="px-3 py-2 border-b border-[var(--border)] space-y-1 cursor-pointer hover:bg-[var(--panel-muted)]"
-      onClick={() => onLocate?.((m.latMin + m.latMax) / 2, (m.lonMin + m.lonMax) / 2)}
+      onClick={() => onLocate?.(m.proyeccionSellada.latProj, m.proyeccionSellada.lonProj)}
     >
       <div className="flex justify-between gap-2">
         <span className="text-xs font-semibold text-[var(--text-main)]">{lugarVentana(m) || m.zona}</span>
-        <span
-          className={`text-[10px] font-semibold shrink-0 ${m.liberacionPosterior ? 'text-teal-400' : 'text-sky-400'}`}
-        >
-          {m.liberacionPosterior ? 'Verdadero positivo' : 'Ventana abierta · sellada'}
-        </span>
+        <span className={`text-[10px] font-semibold shrink-0 ${colorEstado[ev.estado]}`}>{etiqueta[ev.estado]}</span>
       </div>
       <div className="font-mono text-[10px] text-[var(--text-dim)] space-y-0.5">
         <div>{m.zona}</div>
@@ -170,6 +183,25 @@ const Marcador: React.FC<{
         <div>
           Inicio de la caída {utc(m.inicioMs)} · marcador {utc(m.marcadorMs)}
         </div>
+        <div>
+          {ps.regimen} · sello {ps.sha256Sello.slice(0, 12)}
+        </div>
+        <div>
+          Proyección {ps.latProj.toFixed(3)}°, {ps.lonProj.toFixed(3)}° · ±{ps.radioGrados.toFixed(2)}°
+        </div>
+        <div>
+          M_proj {ps.mProj.toFixed(2)} · M₀ {ps.m0Anclaje.toFixed(1)} · |ΔH| {ps.deltaHColapso.toFixed(4)} · techo{' '}
+          {ps.mTecho.toFixed(2)}
+        </div>
+        <div>
+          Horizonte +{ps.anticipaMinHoras} h a +{ps.anticipaMaxHoras} h · vence {utc(ps.ventanaVencimientoMs)} · {ev.estado}
+        </div>
+        {ev.horasAnticipacionReal !== null && (
+          <div>
+            Anticipación real {ev.horasAnticipacionReal} h · error Chebyshev {ev.errorGradosChebyshev}° · error M{' '}
+            {ev.errorMagnitud}
+          </div>
+        )}
         {m.frenoMs && (
           <div>
             Freno (τC ≤ 0) {utc(m.frenoMs)} · la caída duró {dur(m.frenoMs - m.inicioMs)} · la ventana sigue sellada
@@ -241,11 +273,14 @@ export function ZonasTcds({
 }) {
   const nowMs = res?.actualizadoMs ?? Date.now();
   // cola: en el orden en que se abrieron (marcador más antiguo primero)
-  const cola = (res?.marcadores.filter((m) => !m.liberacionPosterior) ?? []).slice().sort((a, b) => a.marcadorMs - b.marcadorMs);
+  const cola = (res?.marcadores.filter((m) => m.enCurso) ?? []).slice().sort((a, b) => a.marcadorMs - b.marcadorMs);
   const vp = (res?.marcadores.filter((m) => m.liberacionPosterior) ?? [])
     .slice()
     .sort((a, b) => (b.liberacionPosterior?.tMs ?? 0) - (a.liberacionPosterior?.tMs ?? 0));
   const vpProsp = vp.filter((m) => (m as VentanaSellada).origen === 'prospectivo').length;
+  const fp = (res?.marcadores.filter((m) => m.evaluacionMatch.estado === 'EXPIRADA_FALSO_POSITIVO') ?? [])
+    .slice()
+    .sort((a, b) => b.proyeccionSellada.ventanaVencimientoMs - a.proyeccionSellada.ventanaVencimientoMs);
   const fn = (res?.falsosNegativos ?? []).slice().sort((a, b) => b.tMs - a.tMs);
   const proceso = res?.enProceso ?? [];
   return (
@@ -256,13 +291,14 @@ export function ZonasTcds({
       <div className="px-3 py-2 border-b border-[var(--border)] font-mono text-[10px] text-[var(--text-dim)] space-y-0.5">
         <div>Σn = 1 − H_norm (magnitudes desde la última liberación) · τCn = Σn − Σn−1</div>
         <div>
-          Liberación: M ≥ {REGLA.MAG_LIBERACION} · marcador: {REGLA.NODOS_MARCADOR} nodos seguidos con τC &gt; 0 · la
-          ventana sellada no vence: queda abierta hasta su liberación
+          Liberación: M ≥ {REGLA.MAG_LIBERACION} · marcador: {REGLA.NODOS_MARCADOR} nodos seguidos con τC &gt; 0 · cada
+          ventana vence en su ventanaVencimientoMs sellado
         </div>
         {res ? (
           <>
             <div>
-              Actualizado {utc(res.actualizadoMs)} · {res.eventos} registros (todas las fuentes, sin descartar) ·{' '}
+              Actualizado {utc(res.actualizadoMs)} · {res.eventos} nodos únicos consolidados
+              {res.eventosCrudos !== undefined ? ` de ${res.eventosCrudos} registros leídos` : ''} ·{' '}
               {res.zonasConNodos} zonas · refresco 10 min
             </div>
             <div>Ahora · registro, no entra al cálculo:</div>
@@ -286,7 +322,7 @@ export function ZonasTcds({
           <div>{cargando ? 'Cargando USGS…' : 'Sin datos'}</div>
         )}
       </div>
-      <div className="grid grid-cols-4 text-center border-b border-[var(--border)] py-1.5">
+      <div className="grid grid-cols-5 text-center border-b border-[var(--border)] py-1.5">
         <div>
           <div className="font-mono text-base text-sky-400">{cola.length}</div>
           <div className="text-[9px] text-[var(--text-dim)]">Ventanas abiertas</div>
@@ -300,6 +336,10 @@ export function ZonasTcds({
         <div>
           <div className="font-mono text-base text-orange-400">{fn.length}</div>
           <div className="text-[9px] text-[var(--text-dim)]">Falsos negativos</div>
+        </div>
+        <div>
+          <div className="font-mono text-base text-rose-400">{fp.length}</div>
+          <div className="text-[9px] text-[var(--text-dim)]">Expiradas (FP)</div>
         </div>
         <div>
           <div className="font-mono text-base text-[var(--text-main)]">{proceso.length}</div>
@@ -330,6 +370,12 @@ export function ZonasTcds({
       </div>
       {vp.map((m, i) => (
         <Marcador key={`v${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
+      ))}
+      <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-rose-400">
+        Expiradas sin liberación · falsos positivos ({fp.length})
+      </div>
+      {fp.map((m, i) => (
+        <Marcador key={`fp${i}`} m={m} nowMs={nowMs} clima={clima} onLocate={onLocate} />
       ))}
       <div className="px-3 py-1.5 text-[10px] font-semibold bg-[var(--panel-muted)] text-orange-400">
         Falsos negativos · M ≥ {REGLA.MAG_LIBERACION} sin ventana abierta antes en su zona ({fn.length})
